@@ -61,14 +61,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build and validate Universal Settings
-        shell: pwsh
+        shell: powershell
         run: |
           $fixture = Join-Path $env:RUNNER_TEMP 'universal-settings-fixture'
           New-Item -ItemType Directory -Force -Path $fixture | Out-Null
-          & ./scripts/build.ps1 -ViseSdkPath (Join-Path $env:GITHUB_WORKSPACE 'vise/sdk/include') `
+          & ./scripts/build.ps1 -ViseSdkPath (Join-Path $env:GITHUB_WORKSPACE 'vise\sdk\include') `
             -TestNative -ViseSource (Join-Path $env:GITHUB_WORKSPACE 'vise') `
             -ViseBuild (Join-Path $env:GITHUB_WORKSPACE 'vise-build') `
-            -ViseLuauPlugin (Join-Path $env:GITHUB_WORKSPACE 'vise-build/plugins/luau/Release/vise-luau.asi') `
+            -ViseLuauPlugin (Join-Path $env:GITHUB_WORKSPACE 'vise-build\plugins\luau\Release\vise-luau.asi') `
             -RunnerRoot $fixture
           if (-not $?) { exit 1 }
           & ./scripts/vmod.ps1 -Payload release -Check

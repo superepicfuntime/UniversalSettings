@@ -13,6 +13,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$ViseSdkPath = [System.IO.Path]::GetFullPath($ViseSdkPath)
 $header = Join-Path $ViseSdkPath 'vise.h'
 if (-not (Test-Path -LiteralPath $header -PathType Leaf)) {
     throw "VISE SDK header not found at $header"
@@ -72,14 +73,14 @@ foreach ($adapter in Get-ChildItem -LiteralPath (Join-Path $projectRoot 'src\ada
 [void]$generated.AppendLine('}; }')
 [System.IO.File]::WriteAllText((Join-Path $work 'adapters.generated.hpp'), $generated.ToString(), (New-Object System.Text.UTF8Encoding($false)))
 
-$gameUi = Join-Path $ViseSdkPath '..\..\core\include'
+$gameUi = [System.IO.Path]::GetFullPath((Join-Path $ViseSdkPath '..\..\core\include'))
 if (-not (Test-Path -LiteralPath (Join-Path $gameUi 'vise\game_ui.hpp') -PathType Leaf)) {
     throw "-ViseSdkPath must be sdk\include inside a VISE 1.2.0 or newer source tree (core\include\vise\game_ui.hpp is missing)."
 }
-$common = @('/nologo', '/std:c++20', '/O2', '/W4', '/WX', '/EHsc', '/utf-8', "/I`"$ViseSdkPath`"", "/I`"$work`"", "/I`"$gameUi`"")
-foreach ($path in $includes) { $common += "/I`"$path`"" }
+$common = @('/nologo', '/std:c++20', '/O2', '/W4', '/WX', '/EHsc', '/utf-8', "/I$ViseSdkPath", "/I$work", "/I$gameUi")
+foreach ($path in $includes) { $common += "/I$path" }
 $link = @('/link', '/INCREMENTAL:NO', 'version.lib')
-foreach ($path in $libraries) { $link += "/LIBPATH:`"$path`"" }
+foreach ($path in $libraries) { $link += "/LIBPATH:$path" }
 
 $output = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path $output -Force | Out-Null
@@ -87,7 +88,7 @@ $source = Join-Path $projectRoot 'src\native\launcher.cpp'
 $plugin = Join-Path $output 'universal_settings_bridge.asi'
 $object = Join-Path $work 'universal_settings_bridge.obj'
 $implib = Join-Path $work 'universal_settings_bridge.lib'
-& $compiler @common '/MT' '/LD' $source "/Fe:`"$plugin`"" "/Fo:`"$object`"" @link "/IMPLIB:`"$implib`""
+& $compiler @common '/MT' '/LD' $source "/Fe:$plugin" "/Fo:$object" @link "/IMPLIB:$implib"
 if ($LASTEXITCODE -ne 0) { throw "Native launcher compilation failed ($LASTEXITCODE)." }
 if (-not (Test-Path -LiteralPath $plugin -PathType Leaf)) { throw "Native output is missing: $plugin" }
 
@@ -95,7 +96,7 @@ if ($Test) {
     $testSource = Join-Path $projectRoot 'tests\native.spec.cpp'
     $testExe = Join-Path $work 'native.spec.exe'
     $testObject = Join-Path $work 'native.spec.obj'
-    & $compiler @common '/MT' $testSource "/Fe:`"$testExe`"" "/Fo:`"$testObject`"" @link
+    & $compiler @common '/MT' $testSource "/Fe:$testExe" "/Fo:$testObject" @link
     if ($LASTEXITCODE -ne 0) { throw "Native test compilation failed ($LASTEXITCODE)." }
     & $testExe
     if ($LASTEXITCODE -ne 0) { throw "Native launcher tests failed ($LASTEXITCODE)." }
@@ -109,9 +110,9 @@ if ($ViseBuild) {
     if (-not (Test-Path -LiteralPath $core -PathType Leaf)) { throw "VISE offline core not found at $core" }
     $e2eExe = Join-Path $work 'e2e.spec.exe'
     $e2eObject = Join-Path $work 'e2e.spec.obj'
-    $extra = @("/I`"$(Join-Path $ViseSource 'core\include')`"")
+    $extra = @("/I$(Join-Path $ViseSource 'core\include')")
     $compat = Join-Path $ViseBuild 'compat\Release\vise_compat_common.lib'
-    & $compiler @common '/MT' @extra (Join-Path $projectRoot 'tests\e2e.spec.cpp') $core $compat "/Fe:`"$e2eExe`"" "/Fo:`"$e2eObject`"" @link 'windowscodecs.lib' 'ole32.lib' 'oleaut32.lib' 'uuid.lib' 'ws2_32.lib' 'gdi32.lib' 'user32.lib' 'advapi32.lib' 'shell32.lib'
+    & $compiler @common '/MT' @extra (Join-Path $projectRoot 'tests\e2e.spec.cpp') $core $compat "/Fe:$e2eExe" "/Fo:$e2eObject" @link 'windowscodecs.lib' 'ole32.lib' 'oleaut32.lib' 'uuid.lib' 'ws2_32.lib' 'gdi32.lib' 'user32.lib' 'advapi32.lib' 'shell32.lib'
     if ($LASTEXITCODE -ne 0) { throw "End-to-end test compilation failed ($LASTEXITCODE)." }
     foreach ($runner in $RunnerRoot) {
         Write-Host "End-to-end test with the mods in $runner"
