@@ -1,0 +1,13 @@
+/build/
+/release/
+/.vs/
+/.vscode/
+*.asi
+*.dll
+*.exe
+*.exp
+*.ilk
+*.lib
+*.log
+*.obj
+*.pdb

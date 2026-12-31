@@ -1,0 +1,263 @@
+# Contributing mod adapters
+
+This guide is for contributors adding a file-backed adapter. See
+[DEVELOPMENT.md](../DEVELOPMENT.md) for build prerequisites and validation.
+For an overview and related documentation, see the [README](../README.md#documentation).
+
+An adapter tells Universal Settings how to read and edit a mod's **original**
+config file. It does not patch, ship, or replace the mod's binary. Built-in
+adapters live in `src/adapters/*.ini` and are compiled into the Universal Settings
+bridge; an adapter file is not separately shipped in `release`.
+
+Start with an adapter when generic discovery misses a setting, does not know its
+type or range, or cannot locate the config. Generic discovery only guesses
+`true/false`, `yes/no`, and `on/off` in a config beside a matching plugin or
+same-name Luau script. It does not guess that `1`/`0` is a switch, and it does
+not infer slider ranges or list options. Mods that have no config and no
+registration cannot be supported by a file adapter; authors can instead use
+the [event protocol](PROTOCOL.md).
+
+Explicit adapters also discover new boolean-word settings in their original
+config. Explicit settings win, including sectionless keys that match anywhere.
+Discovered settings are removed when their keys disappear; numeric and list
+settings still require an explicit adapter. Use `discover=0` to opt out when
+a mod's boolean-looking strings are not switches.
+
+## Local adapters and settings
+
+Universal Settings creates `plugins\universal_settings.ini` in the runner on
+first run. Keep `[settings]` when adding custom `[mod]` and `[switch]` blocks:
+
+```ini
+[settings]
+discover_vise_menu = true
+controller_coarse = true
+max_dollars = 2000000
+```
+
+Changes in the native menu update this file; external edits are reread while
+the game is running. Missing settings use the defaults above. If an earlier
+release created `universal_settings_config.ini`, its values are carried over
+when the standard file lacks those settings.
+
+Alternatively, put `.ini` adapters in `plugins\universal_settings\adapters`.
+The optional folder is checked while the game is running; edits, additions,
+and removals are picked up without recompiling. Built-in adapters take
+precedence, then the main config file, then folder files in filename order.
+A local adapter cannot replace a built-in ID.
+
+## 1. Inspect the original mod
+
+1. Find the original mod's download or documentation and its version. Record
+   the source in the pull request so reviewers can check it.
+2. Find its installed plugin and config paths, relative to the runner. For example,
+   `plugins/MyMod.asi` and `plugins/MyMod.ini`, or
+   `mods/vicehook/MyMod.asi` and `mods/vicehook/MyMod.ini`.
+3. Read a copy of the original config and its comments. Record the exact section
+   and key names, supported values, defaults, and any documented range or reload
+   behavior. Do not guess a slider range or claim a mod rereads its file live
+   without evidence.
+4. Check whether an adapter already exists in `src/adapters` for the same mod.
+   Update it rather than adding a duplicate. If the mod already provides its own
+   VISE Plugins entry, Universal Settings preserves exact `Name` and `Name Settings`
+   matches; it cannot detect an existing entry with an unrelated name.
+5. Use a copy or disposable fixture for testing; do not edit a game, runner, or
+   installed mod as part of repository validation. Keep any private or local
+   paths and mod files out of the pull request.
+
+## 2. Write an adapter
+
+Create `src/adapters/my_mod.ini` (lowercase filename, underscores for spaces).
+Use one `[mod]` block per file and repeat `[switch]` once per setting, even for
+sliders and lists. This example uses invented names and values:
+
+```ini
+[mod]
+id=my_mod
+name=My Mod
+file={dir}/MyMod.ini
+requires={dir}/MyMod.asi
+restart=1
+
+[switch]
+section=General
+key=Enabled
+label=Enabled
+type=toggle
+default=1
+help=Enables the mod.
+
+[switch]
+section=General
+key=Count
+label=Count
+type=integer
+min=0
+max=100
+step=1
+default=10
+
+[switch]
+section=General
+key=Mode
+label=Mode
+type=list
+option=off|Off
+option=normal|Normal
+option=fast|Fast
+default=normal
+
+[switch]
+section=Advanced
+key=Speed
+label=Speed
+type=number
+min=0.5
+max=2
+step=0.05
+default=1.00
+```
+
+### Mod fields
+
+| Field | Meaning |
+|---|---|
+| `id` | Required, unique, stable ID; prefer lowercase with underscores, e.g. `my_mod`. |
+| `name` | Required display name; use the mod's actual name, including capitalization and punctuation. |
+| `file` | Required path relative to the runner. `{dir}` is tried as `plugins`, `mods`, and `mods/vicehook`. A concrete path such as `scripts/MyMod.ini` is also allowed. Do not use absolute paths or `..`. |
+| `file_alt` / `requires_alt` | Optional repeatable fallback config/plugin paths; checked in order after `file` / `requires`. Use for mods with distinct VISE and ViceHook layouts. |
+| `requires` | Optional path to a file that proves the mod is installed, usually its `.asi` or `.dll`. Use `{dir}` if its folder can vary. Without it, an existing config alone is sufficient for discovery. |
+| `mod_version` | Optional version the adapter was authored/tested against, e.g. `1.2.0`. Universal Settings warns when the installed plugin's Windows file-version resource differs; trailing zero components are ignored. It still loads the adapter. Plugins without a version resource are reported separately, not treated as mismatches. |
+| `create=1` | Optional; only when the original mod works without a config and can use a newly created file. Also set `requires` so the mod can be detected when the file is absent. The file is created on the first change. |
+| `restart=1` | The mod reads this config only at startup; the UI tells players to restart. Do not combine it with a live-watcher claim. |
+| `discover=0` | Opt out of supplemental discovery of unlisted boolean-word settings. Enabled by default for explicit adapters. |
+| `live=watch` | Only when documented or verified that the original mod rereads config changes while running. |
+| `live=reload` | The mod documents a manual reload instead of a restart; the current UI hint specifically says `Insert` (ViceHook). Use only when that hint is accurate. |
+| `live=unknown` | Optional explicit signal that live behavior is unverified. Omit `live` and `restart` when uncertain; do not claim a live effect. |
+| `dollar_cap` | Optional documented minimum ceiling for `format=dollars` settings in this mod. The global `max_dollars` can raise it but not lower it; current and default prices above it remain visible. Does not affect plain numeric settings. |
+| `menu_page=ext_example` | Optional VISE Menu extension page ID to suppress a duplicate switch from VISE Menu discovery. Repeat for multiple IDs. This is not a VISE Plugins entry label. |
+| `pause_entry=Custom Radio Settings` | Optional exact label of a mod-owned native Pause Menu entry. Repeat for multiple labels. If it exists, Universal Settings leaves it alone instead of adding a duplicate. VISE does not expose who owns it or let another plugin move it from the root into VISE Plugins. |
+| `own_pause_entry=1` | Use when the original mod is known to provide its own native Pause Menu entry, including direct/root entries that do not register through VISE. Universal Settings will not add a duplicate while the mod is installed. |
+| `reload_plugin=1` | Optional explicit opt-in to reload the plugin named in `requires` after a change. It must be a VISE native plugin exporting `vise_plugin_init`; plain or ViceHook plugins are not targets. `reload_plugin=filename.asi` names another eligible filename, without a path. |
+| `reload_event=example:reload` | Optional custom event for a cooperating mod after a change. Use a documented event; `universal_settings` and `vise.ui_kit.` prefixes are reserved. |
+| `reload_scripts=1` | Optional explicit opt-in to VISE's **full** Luau script reload after a change. This is not a targeted script reload; other mod authors own their reload handling. Use only when appropriate. |
+
+### Setting fields
+
+| Field | Meaning |
+|---|---|
+| `key` | Required exact config key. Key and section matching are case-insensitive; use the spelling from the original file. |
+| `section` | The config section without brackets, e.g. `General` for `[General]`. Omit for a root key or a unique key anywhere in the file. Specify it when the same key occurs in multiple sections; otherwise the first matching key is used. |
+| `label` | Required, short player-facing name. |
+| `default` | Required for a useful Restore Default. For a switch, use `1`/`0` or `true`/`false`; for a list, use the raw config value, not its displayed label; for a slider, use a number in range. |
+| `if_present=1` | Optional; show and edit a setting only when its key exists in the original config. Use for fields introduced in newer mod versions so older configs are not populated with unsupported keys. |
+| `restart` | Optional per-setting `1`/`0` override of the mod's `restart` flag. For example, a live language choice can set `restart=0` in a mod whose other settings need a restart. |
+| `type` | `toggle` (default), `integer`, `number` (decimal), or `list`. The section is still named `[switch]` for all four. `toggle` can be omitted. |
+| `bool_numeric` | For script-backed numeric settings that also accept `true`/`false`; optional `bool_true` and `bool_false` map those literals to numbers. The original boolean spelling is preserved when a value maps back to it. |
+| `on` / `off` | Optional pair for a two-state switch written as words other than `true/false`, `yes/no`, or `on/off`, e.g. `on=fix` and `off=off`. They must be supplied together. For `default=1` the `on` state is used; `default=0` uses `off`. |
+| `min` / `max` / `step` | For sliders: provide a documented or verified range and step. `integer` is for whole numbers; `number` is for decimal values. |
+| `step=auto` | Optional for numeric settings; also used when `step` is omitted. Chooses a readable 1/2/5 step from the range and, for integers, the default magnitude. Explicit steps still win. |
+| `fine_step` | Optional smaller positive step for numeric sliders. Adds a second native row labelled `(fine)` next to the original; both edit the same config key and show the same current value. Integer steps must be whole; currency choices do not use it. |
+| `course_step` / `coarse_step` | Optional coarse controller step for any numeric slider. Defaults to ten regular steps, capped at the slider range; integers use whole steps. L2 decreases and R2 increases by this amount; it is enabled by default and can be disabled in Universal Settings. |
+| `suffix` | Optional literal suffix for numeric config values, e.g. `suffix=%` for `100%`. The native slider shows the number; writing preserves the suffix. |
+| `format=currency` | Optional for integer settings (also valid on `[mod]` for all integer settings). Shows readable dollar choices such as `$500K` and `$1M` instead of scientific notation. Current/default values and nearby steps are retained; the original file still stores a number. |
+| `format=dollars` | Integer price slider in thousands by default, with the displayed factor in the label and help. The default ceiling is `2000000`; `max_dollars` in Universal Settings can raise it. Current/default prices above the ceiling remain visible. |
+| `display_factor` | Optional positive scale for numeric sliders, e.g. `1000` displays `2500` as `2.5`. The label and help show the factor; config and protocol values remain unscaled. |
+| `max_if=key\|150` | Optional alternate maximum when another boolean setting is on. `max` remains the normal maximum; use `section.key` if the condition is in a named section. |
+| `max_from=section.key` | Optional numeric limit read from another setting, capped by the slider's `max`. Use when the mod documents a shared ceiling, as with ammo capacity. Values above the current ceiling are not shown or overwritten. |
+| `min_if=key\|10` | Optional alternate minimum when another boolean setting is on. `min` remains the normal minimum; use `section.key` if the condition is in a named section. |
+| `min_from=section.key` | Optional numeric floor read from another setting, raised to at least the slider's `min`. Values below the current floor are not shown or overwritten. |
+| `option` | Repeat once for each list choice, as `option=raw|Shown label`. The left side is what the original mod writes; the right side is displayed in the game. |
+| `option_range=70\|120\|1` | Optional shorthand for consecutive numeric list values: minimum, maximum, and positive step. The raw and displayed values are the same. It can be combined with explicit `option` entries such as `option=default|Game default`. |
+| `help` | Optional explanation shown at the bottom of the screen. Keep it short and factual. |
+
+The parser supports INI/TOML-style `key=value` lines in explicit config paths
+(including `.txt` files that use this format), section headers, and
+`;`/`#` comments. Quoted scalar values are supported and keep their quotes when
+edited. It does not parse inline tables or arbitrary TOML data types; do not map
+those as switches. The UI has no text control.
+Unknown numeric values or list values outside the declared options are not shown;
+they are not overwritten. Avoid duplicate `(section, key)` pairs, and do not
+invent a range for a number whose safe range is unknown.
+For Luau files, it supports top-level entries in `local SETTINGS = { ... }`;
+set `section=SETTINGS` and use `scripts/name.luau` as both the file and
+required path. Only the matching assignment value is edited.
+
+For configs with headings, the existing file's order is used: INI/TOML sections
+and recognized comment headings such as `; --- Simple: General` become native
+subheaders. An adapter does not reorder them. Existing values are written in
+their original style (e.g. `True`/`False`, `Yes`/`No`, `1`/`0`) where possible;
+the writer preserves comments and unrelated keys.
+Generic discovery can use adjacent comments for help and recognizes `Label:`,
+`Description:`, `Help:`, and `Default: true/false` (including `Enabled by
+default` / `Disabled by default`). Explicit adapter labels, help, and defaults
+remain authoritative.
+
+## 3. Test the adapter
+
+From a Windows checkout with Visual Studio C++ Build Tools, a Windows SDK, and
+a VISE 1.2.0+ **source tree** (not only the distributed runner):
+
+```powershell
+.\scripts\build.ps1 -ViseSdkPath 'C:\path\to\VISE\sdk\include' -TestNative
+```
+
+This compiles the adapter into the bridge and runs native tests. They check every
+built-in adapter for unique mod IDs, unique setting IDs, labels, paired switch
+states, and defaults that can be displayed. They cannot verify the original mod's
+real config or behavior. **Do not use `-SkipNative` to validate a new adapter**:
+it retains the old bridge and does not include your new file.
+
+For a substantive adapter, add focused tests in `tests/native.spec.cpp` with a
+small original-style fixture (not a full third-party config) for:
+
+- locating the mod and its real relative path;
+- reading existing values, including any nonstandard two-state words or list values;
+- writing a changed value without altering comments, other keys, or formatting;
+- distinguishing repeated keys in different sections, if relevant;
+- hiding unsupported values rather than guessing, if relevant.
+
+For a fuller test, see [Development](../DEVELOPMENT.md) for the optional
+real VISE/Luau end-to-end fixture. It reads a supplied runner's configs and tests
+copies under `build`; it does not deploy anything. The in-game menu and whether
+the original mod actually applies a change still require separate manual
+verification; report those as untested if you could not do them.
+
+## 4. Submit a pull request
+
+1. Fork the repository on GitHub and create a branch, e.g. `adapter/my-mod`.
+2. Commit the adapter and any focused tests. Update the built-in support list in
+   `README.md` if adding a new mod. Do not include `build/`, `release/`,
+   third-party binaries, full third-party configs, or local runner paths.
+3. Push your branch and open a pull request against the default branch. For a
+   GitHub checkout, `gh pr create` is an alternative to the web UI.
+4. Include the mod name/version, a public documentation or download link if
+   available, the original plugin/config paths relative to the runner, and
+   evidence for defaults/ranges and live/restart behavior. List what you tested
+   and explicitly note if in-game behavior was not tested.
+
+## Agent prompt
+
+Paste this into your coding agent after opening this repository. Replace the
+placeholders and supply the original config/documentation as permitted. Do not
+ask it to download or copy a third-party binary into the repository.
+
+```text
+Add an official Universal Settings file adapter for <mod name>, version <version>.
+Read docs/ADAPTERS.md and existing src/adapters/*.ini before editing.
+The mod documentation is <URL or supplied text>. Its installed plugin is
+<runner-relative plugin path> and its original config is <runner-relative config path>.
+Here is the relevant original config or a permitted excerpt: <paste it here>.
+If a file is supplied locally, read it only; do not edit it or the installed mod.
+
+Create or update src/adapters/<mod_id>.ini. Preserve the original section/key
+names and supported values. Use explicit labels and defaults, and add only
+documented ranges and list options. Do not guess live/reload behavior or patch
+the mod. Do not add third-party binaries or full configs to the repository.
+Add focused tests for parsing/writing and edge cases in tests/native.spec.cpp;
+use small, original-style fixtures, not third-party file copies.
+Update README.md's built-in support list if needed.
+Run .\scripts\build.ps1 -ViseSdkPath '<path to VISE source>\sdk\include' -TestNative.
+Do not deploy or edit any runner/game directory. Summarize changes, tests, and
+anything you could not verify so I can open a pull request.
+```

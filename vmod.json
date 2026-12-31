@@ -1,0 +1,9 @@
+{
+  "schema": "vise.vmod.v1",
+  "id": "universal-settings",
+  "name": "Universal Settings",
+  "version": "0.0.7",
+  "author": "SuperEpicFuntime",
+  "min_vise_version": "1.2.0",
+  "depends": []
+}
