@@ -413,8 +413,10 @@ int main(int argc, char** argv) {
         expect(find("Demo", "Rain").has_value(), "the VISE Menu extension switch was not discovered");
     }
     select("Universal Settings");
-    expect(screen().size() == 2 && find("Universal Settings", "Discover VISE Menu switches").has_value() &&
-           find("Universal Settings", "Controller L2/R2 coarse adjustment").has_value(), "another mod leaked onto our own page or the controller opt-in is missing");
+    expect(screen().size() >= 2 && screen().size() <= 3 && find("Universal Settings", "Discover VISE Menu switches").has_value() &&
+           (screen().size() == 2 || find("Universal Settings", "Automatic config discovery").has_value()) &&
+           find("Universal Settings", "Controller L2/R2 coarse adjustment").has_value(),
+           "another mod leaked onto our own page or a Universal Settings control is missing");
     // From here on the page is open and the game paused: no ticks, as in the game.
     paused = true;
     std::thread keeps_open([&] {

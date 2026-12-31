@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VISE_COMMIT: f7af7c8d46e415b46e5e8013a2dcfb96a3d71090
+    steps:
+      - name: Check out Universal Settings
+        uses: actions/checkout@v4
+
+      - name: Check out VISE 1.2.2
+        uses: actions/checkout@v4
+        with:
+          repository: letilav0/VISE
+          ref: ${{ env.VISE_COMMIT }}
+          path: vise
+
+      - name: Configure VISE offline tools
+        shell: pwsh
+        run: |
+          cmake -S vise -B vise-build -A x64 `
+            -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=OFF `
+            -DVISE_BUILD_LUAU_PLUGIN=ON -DVISE_BUILD_MENU_PLUGIN=OFF `
+            -DVISE_ENABLE_IMGUI_OVERLAY=OFF -DBUILD_TESTING=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build VISE offline tools
+        shell: pwsh
+        run: |
+          cmake --build vise-build --config Release --target vise_mod_test vise_luau_plugin vise_offline_core vise_compat_common --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build standalone Luau CLI
+        shell: pwsh
+        run: |
+          cmake -S vise-build/_deps/vise_luau-src -B luau-build -A x64 `
+            -DLUAU_BUILD_CLI=ON -DLUAU_BUILD_TESTS=OFF -DLUAU_BUILD_WEB=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build luau-build --config Release --target Luau.Repl.CLI --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run standalone registry tests
+        shell: pwsh
+        run: |
+          & luau-build/Release/luau.exe tests/registry.spec.luau
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build and validate Universal Settings
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'universal-settings-fixture'
+          New-Item -ItemType Directory -Force -Path $fixture | Out-Null
+          & ./scripts/build.ps1 -ViseSdkPath (Join-Path $env:GITHUB_WORKSPACE 'vise/sdk/include') `
+            -TestNative -ViseSource (Join-Path $env:GITHUB_WORKSPACE 'vise') `
+            -ViseBuild (Join-Path $env:GITHUB_WORKSPACE 'vise-build') `
+            -ViseLuauPlugin (Join-Path $env:GITHUB_WORKSPACE 'vise-build/plugins/luau/Release/vise-luau.asi') `
+            -RunnerRoot $fixture
+          if (-not $?) { exit 1 }
+          & ./scripts/vmod.ps1 -Payload release -Check
+          if (-not $?) { exit 1 }
+
+      - name: Upload release payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniversalSettings
+          path: release/
+          if-no-files-found: error
+          retention-days: 7

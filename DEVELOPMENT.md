@@ -77,6 +77,19 @@ To check the local package manifest and payload hashes:
 The validator checks metadata and SHA-256 hashes. `-SkipNative` keeps an
 existing bridge in the manifest when present.
 
+## Continuous integration
+
+GitHub Actions runs on pushes to `main`, pull requests, and manual dispatch.
+The Windows job checks out VISE 1.2.2 at a pinned commit, builds its offline
+host and Luau plugin, and builds the matching standalone Luau CLI. It runs the
+standalone registry tests, native tests, Luau runtime tests, and end-to-end
+tests against an empty runner fixture. The end-to-end suite creates its own
+synthetic mods; no game or deployed mod directory is required.
+
+The job validates the packaged manifest and hashes, then uploads `release/`
+as a seven-day `UniversalSettings` artifact. It does not deploy or publish a
+GitHub release.
+
 ## Architecture
 
 | Area | Responsibility |
