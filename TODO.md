@@ -28,6 +28,7 @@ for feature history and [README.md](README.md#limits) for player-facing limits.
   - Coil FSD and HUD Manager: VISE storage; HUD Manager also has native settings.
   - Increased Stash Bag Size: always on, with no config.
   - ViceGaragePics: own phone settings; no config file.
+  - Calmer NPC Vehicle Reactions: script constants only; no user settings surface.
 - [ ] Add native text settings when VISE supports text entry.
 - [ ] Add native import/export menu entries; both already work through the
   [protocol](docs/PROTOCOL.md#import-and-export).
@@ -59,6 +60,11 @@ for feature history and [README.md](README.md#limits) for player-facing limits.
   unrelated config; explicit unset/blocked tokens are opt-in.
 - [x] Added L2/R2 coarse controller prompts and live calculated values in
   native help. Long descriptions are shortened before controller amounts.
+- [x] Added explicit SteamControllerPlus, Better Partner, Lively NPCs and
+  ViseTweaks adapters; preserved cooperating No Witnesses settings over a
+  duplicate generic config page.
+- [x] Added Windows INI notifications with periodic fallback and tests for
+  atomic replacements with unchanged timestamps.
 - [x] Updated Subtitles Plus 1.3.0, ViceGarage 0.6.1, ViceGarageBoats 0.5.0,
   Custom Radio 2.1.0, and Fluid Smoke Dynamics 4.1.15. Verified Faster Startup
   1.2.5, GPS Arrows 1.6.0, and x3GPS 0.5.0; fixed config precedence for x3GPS.

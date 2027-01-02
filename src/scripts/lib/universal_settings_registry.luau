@@ -588,15 +588,50 @@ function Registry.mod(self: RegistryInstance, modId: string): RegisteredMod?
     return self.mods[modId]
 end
 
+local function visibility(self: RegistryInstance, registered: RegisteredMod): (string) -> boolean
+    local definitions: { [string]: SettingDefinition } = {}
+    local resolved: { [string]: boolean } = {}
+    local initialized = false
+    local function visible(id: string): boolean
+        if resolved[id] ~= nil then return resolved[id] end
+        if not initialized then
+            for _, setting in registered.settings do definitions[setting.id] = setting end
+            initialized = true
+        end
+        local setting = definitions[id]
+        if setting == nil then
+            return false
+        end
+        local rule = setting.visible_if
+        if rule == nil then
+            resolved[id] = true
+            return true
+        end
+        if not visible(rule.setting) then
+            resolved[id] = false
+            return false
+        end
+        local current = self:get(registered.definition.id, rule.setting)
+        if rule.equals ~= nil then
+            resolved[id] = sameValue(current, rule.equals)
+        else
+            resolved[id] = not sameValue(current, rule.not_equals)
+        end
+        return resolved[id]
+    end
+    return visible
+end
+
 function Registry.nativeRows(self: RegistryInstance, modId: string, category: string?)
     : { { key: string, label: string, on: boolean } }
     local mod = self.mods[modId]
     local rows = {}
     if mod == nil then return rows end
     local everyRestart = Registry.restartOnly(self, modId)
+    local visible = visibility(self, mod)
     for _, setting in mod.settings do
         if setting.type == "boolean" and setting.read_only ~= true and (category == nil or (setting.category or "Settings") == category)
-            and (setting.visible_if == nil or self:visible(modId, setting.id))
+            and (setting.visible_if == nil or visible(setting.id))
         then
             local label = setting.label
             if setting.restart == true and not everyRestart then label ..= " (restart)" end
@@ -646,6 +681,7 @@ function Registry.pageRows(self: RegistryInstance, modId: string): { any }
     local rows = {}
     if mod == nil then return rows end
     local everyRestart = Registry.restartOnly(self, modId)
+    local visible = visibility(self, mod)
     for _, setting in mod.settings do
         local value: any = self:get(modId, setting.id)
         local default: any = setting.default
@@ -659,7 +695,7 @@ function Registry.pageRows(self: RegistryInstance, modId: string): { any }
             value, default = table.find(setting.options, value), table.find(setting.options, default)
             value, default = (value or 1) - 1, (default or 1) - 1
         end
-        if supported and setting.read_only ~= true and (setting.visible_if == nil or self:visible(modId, setting.id)) then
+        if supported and setting.read_only ~= true and (setting.visible_if == nil or visible(setting.id)) then
             local help = setting.description or ""
             if setting.restart == true and not everyRestart then
                 help ..= (if help == "" then "" else "~n~") .. "Restart the game to apply."
@@ -684,32 +720,7 @@ end
 
 function Registry.visible(self: RegistryInstance, modId: string, settingId: string): boolean
     local registered = self.mods[modId]
-    if registered == nil then
-        return false
-    end
-    local definitions: { [string]: SettingDefinition } = {}
-    for _, setting in registered.settings do
-        definitions[setting.id] = setting
-    end
-    local function visible(id: string): boolean
-        local setting = definitions[id]
-        if setting == nil then
-            return false
-        end
-        local rule = setting.visible_if
-        if rule == nil then
-            return true
-        end
-        if not visible(rule.setting) then
-            return false
-        end
-        local current = self:get(modId, rule.setting)
-        if rule.equals ~= nil then
-            return sameValue(current, rule.equals)
-        end
-        return not sameValue(current, rule.not_equals)
-    end
-    return visible(settingId)
+    return if registered ~= nil then visibility(self, registered)(settingId) else false
 end
 
 function Registry.reset(self: RegistryInstance, modId: unknown, category: unknown): (boolean, string?, { string }?)

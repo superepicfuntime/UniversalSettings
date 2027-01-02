@@ -126,6 +126,44 @@ void layouts() {
            "explicit categories did not create separate native tabs");
 }
 
+void file_notifications() {
+    const auto root = std::filesystem::temp_directory_path() / ("universal-settings-watch-" + std::to_string(GetCurrentProcessId()));
+    std::filesystem::create_directories(root);
+    const auto file = root / "settings.ini";
+    const auto nested = root / "new" / "nested";
+    const auto put = [](const std::filesystem::path& path, const std::string& text) {
+        std::ofstream(path, std::ios::binary) << text;
+    };
+    const auto wait = [](universal::files::Watcher& watcher) {
+        for (int i = 0; i < 200; ++i) { if (watcher.changed()) return true; Sleep(10); }
+        return false;
+    };
+    put(file, "enabled=true\n");
+    universal::files::Watcher watcher;
+    watcher.file(file);
+    watcher.directory(nested);
+    expect(!watcher.changed(), "adding a file watch immediately signaled a change");
+    put(file, "enabled=false\n");
+    expect(wait(watcher), "editing an INI did not raise a Windows notification");
+    put(root / "replacement.tmp", "enabled=true\n");
+    expect(MoveFileExW((root / "replacement.tmp").c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0 &&
+           wait(watcher), "atomically replacing an INI did not raise a Windows notification");
+    std::filesystem::create_directories(nested);
+    expect(wait(watcher), "a missing watched folder was not detected through its parent");
+    watcher.directory(nested);
+    put(nested / "custom.ini", "[mod]\n");
+    expect(wait(watcher), "adding a custom adapter did not raise a Windows notification");
+    for (int i = 0; i < 10; ++i) { (void)watcher.changed(); Sleep(10); }
+    watcher.files({file});
+    watcher.files({});
+    expect(!watcher.changed(), "removing a watched file did not prune its stale directory notification");
+    put(file, "enabled=false\n");
+    Sleep(100);
+    expect(!watcher.changed(), "a pruned file directory was still being watched");
+    watcher.clear();
+    std::filesystem::remove_all(root);
+}
+
 void modifiers() {
     expect(universal::controller::sdl_triggers(16384, -1).left > 0.49f &&
            universal::controller::sdl_triggers(16384, -1).right == 0 &&
@@ -300,6 +338,7 @@ void modifiers() {
 
 int main() {
     layouts();
+    file_notifications();
     modifiers();
     namespace ini = universal::ini;
     universal::config::Values own_values;
@@ -460,6 +499,53 @@ int main() {
         static const ini::Switch empty;
         return empty;
     };
+    expect(setting("better-partner", "prompts").preset == "1" &&
+           setting("better-partner", "debug_level").options.size() == 3 &&
+           ini::shown(setting("better-partner", "debug_level"), "2") == "2" &&
+           ini::shown(setting("better-partner", "wheel_icon_style"), "default") == "Fork atlas" &&
+           builtins.at("better-partner").menu_pages[0] == "ext_better_partner" &&
+           setting("better-partner", "raise_vise_source_limit").restart == true,
+           "Better Partner settings or current numeric debug aliases were lost");
+    expect(setting("lively-npcs", "people").options.size() == 6 &&
+           setting("lively-npcs", "frames").options.size() == 5 &&
+           ini::shown(setting("lively-npcs", "temper"), "mixed") == "Mixed" &&
+           ini::shown(setting("lively-npcs", "gun"), "brutal") == "Brutal" &&
+           builtins.at("lively-npcs").menu_pages[0] == "ext_lively_npcs" &&
+           builtins.at("lively-npcs").live == "watch",
+           "Lively NPCs' documented choices or live watcher were lost");
+    expect(setting("trunk_plus", "MGAmmo").max == 9999 && setting("trunk_plus", "MGAmmo").if_present &&
+           ini::shown(setting("trunk_plus", "MGAmmo"), "0") == "0" &&
+           setting("vi_ammo_capacity", "in_game_menu").restart == true &&
+           setting("vi_ammo_capacity", "in_game_menu").if_present,
+           "Trunk Plus or VI Ammo Capacity's new settings were lost");
+    expect(setting("better_exhaust_flames", "day_flame").preset == "0.6" &&
+           setting("better_exhaust_flames", "day_flame").max == 1 &&
+           setting("better_exhaust_flames", "toggle_key").if_present &&
+           builtins.at("better_exhaust_flames").live == "watch" &&
+           setting("vise-tweaks", "startup_skip").preset == "1" &&
+           builtins.at("vise-tweaks").restart,
+           "Better Exhaust Flames or ViseTweaks controls were lost");
+    const auto& steam = builtins.at("steam-controller-plus");
+    expect(steam.name == "SteamControllerPlus" && steam.live == "watch" && steam.create && !steam.discover &&
+           steam.switches.size() == 8 && setting("steam-controller-plus", "GeneralGain").max == 300 &&
+           setting("steam-controller-plus", "CrashBoost").max == 100 &&
+           setting("steam-controller-plus", "CrashMinDamage").preset == "3" &&
+           setting("steam-controller-plus", "CrashMinSpeedDrop").preset == "8",
+           "SteamControllerPlus haptic settings or live detection were lost");
+    const auto steam_rows = ini::rows(steam, "[Haptics]\nGeneralGain=80\nCrashBoost=0\nCrashMinDamage=3\nCrashMinSpeedDrop=8\n"
+        "[RearButtons]\nR4=Focus\nL4=Horn\nR5=None\nL5=Phone\n");
+    const auto steam_registration = ini::registration(steam, steam_rows, 1, 1);
+    expect(steam_rows.size() == 8 && steam_registration.find("\"value\":\"Focus\"") != std::string::npos &&
+           steam_registration.find("\"value\":\"None\"") != std::string::npos &&
+           steam_registration.find("\"default\":\"None\"") != std::string::npos &&
+           steam_registration.find("\"value\":0") != std::string::npos &&
+           ini::shown(setting("steam-controller-plus", "L4"), "Horn") == "Horn" &&
+           ini::written(setting("steam-controller-plus", "L4"), "Horn", "Nitrous") == "Nitrous" &&
+           ini::written(setting("steam-controller-plus", "L4"), "Horn", "Headlights") == "Headlights",
+           "SteamControllerPlus paddle actions or numeric defaults were not discovered");
+    expect(ini::rows(steam, "[Haptics]\nCrashBoost=200\n").size() == 7 &&
+           ini::written(setting("steam-controller-plus", "CrashBoost"), "200", "50") == "50",
+           "an unsupported legacy crash boost was exposed or a valid change was rejected");
     expect(setting("native_quit", "skip_confirmation").preset == "1" &&
            setting("native_quit", "save_before_quit").preset == "0" &&
            setting("native_quit", "language").restart == false, "Native Quit defaults or live language override are wrong");
@@ -665,7 +751,7 @@ int main() {
            ini::default_coarse_step(ini::Kind::number, 0, 1, 0.05, 0.01) == 0.05 &&
            ini::default_coarse_step(ini::Kind::number, 0, 1, 0.05, 0.25) == 0.25,
            "manual or automatic coarse slider steps were lost");
-    for (const auto& [id, mod] : builtins) for (const auto& row : ini::rows(mod, {})) {
+    for (const auto& [id, mod] : builtins) for (const auto& row : ini::rows(mod, std::string{})) {
         const auto& item = *row.item;
         if (item.invalid || (item.kind != ini::Kind::integer && item.kind != ini::Kind::number) ||
             item.format == "currency" || row.max <= row.min) continue;
@@ -697,6 +783,10 @@ int main() {
     const auto dynamic_registration = ini::registration(dynamic, dynamic_rows, 1, 1);
     expect(dynamic_registration.find("\"min\":3") != std::string::npos && dynamic_registration.find("\"default\":3") != std::string::npos,
            "a dynamic minimum or clamped default was not published");
+    const auto parsed_dynamic = ini::config_lines(dynamic, "floor=3\namount=4\nconditional=0\n");
+    expect(ini::rows(dynamic, parsed_dynamic).size() == dynamic_rows.size() &&
+           ini::rows(dynamic, parsed_dynamic)[1].value == "4",
+           "reusing parsed config lines changed dynamic settings");
     const auto capped = ini::parse_manifest("[mod]\nid=capped\n[switch]\nkey=cap\ntype=integer\nmin=1\nmax=65535\ndefault=9999\n"
         "[switch]\nkey=amount\ntype=integer\nmin=1\nmax=65535\nmax_from=cap\nstep=1\ndefault=300\n")[0];
     const auto capped_rows = ini::rows(capped, "cap=9999\namount=300\n");
@@ -723,6 +813,11 @@ int main() {
     const auto get = [&] { std::string body; ini::read(file, body); return body; };
     const auto item = [](const char* section, const char* key, const char* on = "", const char* off = "") {
         ini::Switch s; s.section = section; s.key = s.id = key; s.on = on; s.off = off; return s; };
+    const auto indexed = ini::lines("[First]\nShared=1\n[Second]\nshared=2\nUnique=3\n");
+    const ini::LineIndex index(indexed);
+    expect(index.find(item("", "SHARED")) == &indexed[1] && index.find(item("SECOND", "shared")) == &indexed[3] &&
+           index.find(item("missing", "shared")) == nullptr && index.find(item("", "unique")) == &indexed[4],
+           "indexed INI lookup did not preserve first occurrence or case-insensitive section matching");
     std::filesystem::create_directories(folder / "plugins" / "mod_settings");
     put(folder / "plugins" / "mod_settings" / "one.json", "{\"version\":1,\"id\":\"one\"}");
     put(folder / "plugins" / "mod_settings" / "two.json", "{\"version\":1,\"id\":\"two\"}");

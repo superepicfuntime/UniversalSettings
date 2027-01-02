@@ -1,8 +1,24 @@
 # Changelog
 
-The current [manifest](vmod.json) version is `1.0.0`. Publication status for
+The current [manifest](vmod.json) version is `1.1.0`. Publication status for
 the earlier `0.0.7` and historical `0.0.4` versions is unverified.
 See [TODO.md](TODO.md) for open work.
+
+## 1.1.0 - 2027-01-02
+
+- Add explicit SteamControllerPlus detection for haptic gain, crash boost and
+  thresholds, and all four paddle bindings. The original config is watched live.
+- Add explicit Better Partner and Lively NPCs support, and update Trunk Plus
+  and VI Ammo Capacity for settings found in their current configs. Add
+  ViseTweaks and Better Exhaust Flames' documented daylight strength.
+- Use Windows file notifications for prompt INI refreshes, including atomic
+  replacements while paused; retain a two-second scan as a fallback.
+- Suppress generic config pages when the same mod cooperates through the
+  settings protocol, preserving No Witnesses' native sight slider and settings.
+- Correct VISE Menu ownership IDs for Better Partner and Lively NPCs; prune
+  stale INI watches when adapters are removed.
+- Index INI key lookups and memoize visibility chains during page construction
+  to reduce repeated work for large configs and dependent settings.
 
 ## 1.0.0 - 2027-01-01
 

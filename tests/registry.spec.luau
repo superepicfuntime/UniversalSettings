@@ -79,7 +79,7 @@ local function definitions(): { Registry.SettingDefinition }
         { id = "mode", label = "Mode", type = "enum", default = "normal",
             options = { "normal", "advanced" }, category = "Gameplay",
             visible_if = { setting = "enabled", equals = true } },
-        { id = "detail", label = "Detail", type = "integer", default = 2, category = "Gameplay",
+        { id = "detail", label = "Detail", type = "integer", default = 2, min = 0, max = 10, category = "Gameplay",
             visible_if = { setting = "mode", not_equals = "normal" } },
         { id = "help", label = "Help", type = "string", default = "", category = "Help" },
     }
@@ -91,6 +91,8 @@ expect(features:visible("features", "enabled"), "root setting was hidden")
 expect(features:visible("features", "mode"), "matching dependency was hidden")
 expect(not features:visible("features", "detail"), "non-matching nested dependency was visible")
 expect(not features:visible("features", "missing"), "unknown setting was visible")
+expect(#features:pageRows("features") == 2 and #features:nativeRows("features") == 1,
+    "page and native visibility did not use the same dependency result")
 
 local categories = features:categories("features")
 expect(#categories == 3, "categories were not grouped")
@@ -100,6 +102,8 @@ expect(categories[3].name == "Help", "category order changed")
 
 ok = features:set("features", "mode", "advanced")
 expect(ok and features:visible("features", "detail"), "nested dependency did not become visible")
+expect(#features:pageRows("features") == 3 and #features:nativeRows("features") == 1,
+    "page visibility did not refresh after a dependency changed")
 ok = features:set("features", "enabled", false)
 expect(ok and not features:visible("features", "mode") and not features:visible("features", "detail"),
     "hiding a parent did not hide descendants")

@@ -7,6 +7,7 @@
 #include "settings_page.hpp"
 #include "controller.hpp"
 #include "own_config.hpp"
+#include "file_watch.hpp"
 #if __has_include("vmod.generated.hpp")
 #include "vmod.generated.hpp"
 #endif
@@ -30,7 +31,7 @@ namespace {
 constexpr const char* kName = "Universal Settings Bridge";
 // The generated vmod header overrides this fallback when using the build tools.
 #ifndef US_VERSION
-#define US_VERSION "1.0.0"
+#define US_VERSION "1.1.0"
 #endif
 #ifndef US_AUTHOR
 #define US_AUTHOR "SuperEpicFuntime"
@@ -72,6 +73,7 @@ struct Adapter {
     std::filesystem::path file;
     std::filesystem::file_time_type stamp{};
     size_t switches = 0;
+    std::string content;
 };
 
 State state;
@@ -82,12 +84,15 @@ std::filesystem::path runner_root;
 std::filesystem::path own_config_path;
 std::filesystem::path legacy_own_config_path;
 std::filesystem::file_time_type own_config_stamp{};
+std::string own_config_content;
+universal::files::Watcher file_watcher;
 universal::config::Values own_config;
 std::vector<Adapter> adapters;
 std::map<std::filesystem::path, std::filesystem::file_time_type> custom_adapter_files;
 std::set<std::string> custom_adapter_ids;
 std::set<std::string> generic_adapter_ids;
 std::map<std::filesystem::path, std::filesystem::file_time_type> custom_manifest_stamps;
+std::map<std::filesystem::path, std::string> custom_adapter_contents, custom_manifest_contents;
 std::recursive_mutex adapters_mutex; // the saver thread writes while the game is paused
 universal::page::Page page;
 std::thread saver;
@@ -104,11 +109,24 @@ void log(vise_log_level_t level, const std::string& message);
 std::filesystem::file_time_type stamp(const std::filesystem::path& file);
 void publish_adapters();
 void load_adapters(const std::filesystem::path& plugins);
-void check_custom_adapters();
+void check_custom_adapters(bool notified);
 
 std::map<std::filesystem::path, std::filesystem::file_time_type> custom_manifests(const std::filesystem::path& plugins) {
     return {{plugins / "UniversalSettings.ini", stamp(plugins / "UniversalSettings.ini")},
             {plugins / "universal_settings.ini", stamp(plugins / "universal_settings.ini")}};
+}
+
+std::string file_contents(const std::filesystem::path& path) {
+    std::string text;
+    if (universal::ini::read(path, text)) return text;
+    if (universal::ini::file_exists(path))
+        log(VISE_LOG_WARN, "universal_settings: could not read " + path.string());
+    return {};
+}
+
+std::map<std::filesystem::path, std::string> manifest_contents(const std::filesystem::path& plugins) {
+    return {{plugins / "UniversalSettings.ini", file_contents(plugins / "UniversalSettings.ini")},
+            {plugins / "universal_settings.ini", file_contents(plugins / "universal_settings.ini")}};
 }
 
 vise_str_view_t text(const char* value) {
@@ -141,6 +159,8 @@ void load_own_config() {
     if (!universal::config::load(own_config_path, own_config, legacy_own_config_path))
         log(VISE_LOG_WARN, "universal_settings: could not read " + own_config_path.filename().string() + "; using defaults for invalid values");
     own_config_stamp = stamp(own_config_path);
+    own_config_content = file_contents(own_config_path);
+    file_watcher.directory(own_config_path.parent_path());
     set_controller_fine(own_config.controller);
     state.enabled = own_config.discovery;
 }
@@ -165,6 +185,7 @@ void save_own_setting(const std::string& id, const std::string& value) {
             if (!universal::config::save_discovery(own_config_path, *mode))
                 log(VISE_LOG_WARN, "universal_settings: could not save " + own_config_path.filename().string());
             own_config_stamp = stamp(own_config_path);
+            own_config_content = file_contents(own_config_path);
             load_adapters(own_config_path.parent_path());
             publish_adapters();
         }
@@ -180,6 +201,7 @@ void save_own_setting(const std::string& id, const std::string& value) {
     if (!universal::config::save(own_config_path, discovery ? "discover_vise_menu" : "controller_coarse", enabled))
         log(VISE_LOG_WARN, "universal_settings: could not save " + own_config_path.filename().string());
     own_config_stamp = stamp(own_config_path);
+    own_config_content = file_contents(own_config_path);
 }
 
 void start(bool scan) {
@@ -274,13 +296,18 @@ std::filesystem::file_time_type stamp(const std::filesystem::path& file) {
 
 bool publish(Adapter& adapter) {
     const std::lock_guard<std::recursive_mutex> lock(adapters_mutex);
-    adapter.stamp = stamp(adapter.file);
     std::string text;
     if (universal::ini::file_exists(adapter.file)) {
-        if (!universal::ini::read(adapter.file, text)) return false;
+        if (!universal::ini::read(adapter.file, text)) {
+            log(VISE_LOG_WARN, "universal_settings: could not read " + adapter.file.string());
+            return false;
+        }
     } else if (!adapter.mod.create) return false;
-    (void)universal::ini::discover_settings(adapter.mod, text, own_config.discovery_mode);
-    const auto rows = universal::ini::rows(adapter.mod, text);
+    adapter.stamp = stamp(adapter.file);
+    adapter.content = text;
+    const auto parsed = universal::ini::config_lines(adapter.mod, text);
+    (void)universal::ini::discover_settings(adapter.mod, parsed, own_config.discovery_mode);
+    const auto rows = universal::ini::rows(adapter.mod, parsed);
     if (rows.empty()) {
         if (adapter.switches) {
             page.forget(adapter.mod.id);
@@ -300,12 +327,16 @@ bool publish(Adapter& adapter) {
     return true;
 }
 
-void check_files() {
+void check_files(bool notified = false) {
     const std::lock_guard<std::recursive_mutex> lock(adapters_mutex);
-    check_custom_adapters();
+    file_watcher.retry();
+    if (const auto failure = file_watcher.failure())
+        log(VISE_LOG_WARN, "universal_settings: Windows file notification unavailable (error " + std::to_string(*failure) + "); using periodic scans");
+    check_custom_adapters(notified);
     for (auto& adapter : adapters)
-        if (stamp(adapter.file) != adapter.stamp) (void)publish(adapter);
-    if (!own_config_path.empty() && stamp(own_config_path) != own_config_stamp) {
+        if (stamp(adapter.file) != adapter.stamp || (notified && file_contents(adapter.file) != adapter.content)) (void)publish(adapter);
+    if (!own_config_path.empty() && (stamp(own_config_path) != own_config_stamp ||
+        (notified && file_contents(own_config_path) != own_config_content))) {
         const auto previous = own_config.discovery_mode;
         load_own_config(); apply_dollar_cap(); publish_own_config();
         if (previous != own_config.discovery_mode) {
@@ -330,20 +361,27 @@ void load_adapters(const std::filesystem::path& plugins) {
     }
     // Player-made adapters come after ours and cannot replace them.
     custom_manifest_stamps = custom_manifests(plugins);
+    custom_manifest_contents = manifest_contents(plugins);
+    file_watcher.directory(plugins);
+    file_watcher.directory(plugins / "universal_settings" / "adapters");
     for (const auto& manifest : {plugins / "UniversalSettings.ini", plugins / "universal_settings.ini"})
         for (auto& mod : universal::ini::manifest(manifest)) mods.push_back(std::move(mod));
     const auto folder = plugins / "universal_settings" / "adapters";
     std::error_code error;
     std::map<std::filesystem::path, std::filesystem::file_time_type> current;
+    std::map<std::filesystem::path, std::string> contents;
     for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
         if (!it->is_regular_file() || universal::ini::lower(it->path().extension().string()) != ".ini") continue;
         current[it->path()] = stamp(it->path());
+        contents[it->path()] = file_contents(it->path());
     }
     custom_adapter_files = std::move(current);
+    custom_adapter_contents = std::move(contents);
     for (const auto& [path, time] : custom_adapter_files)
         for (auto& mod : universal::ini::manifest(path)) mods.push_back(std::move(mod));
 
     std::vector<std::filesystem::path> known;
+    std::vector<std::filesystem::path> watched;
     std::set<std::string> ids;
     std::set<std::string> custom_ids;
     std::set<std::string> generic_ids;
@@ -368,6 +406,7 @@ void load_adapters(const std::filesystem::path& plugins) {
         }
         if (const auto file = universal::ini::locate(mod, runner_root)) {
             known.push_back(*file);
+            watched.push_back(*file);
             if (!mod.required_file.empty()) {
                 const auto installed = universal::ini::installed_version(runner_root, mod.required_file);
                 if (installed.empty()) unavailable.push_back(mod.name);
@@ -379,6 +418,7 @@ void load_adapters(const std::filesystem::path& plugins) {
     };
     for (auto& mod : mods) add(std::move(mod));
     for (auto& mod : universal::ini::discover(runner_root, known, own_config.discovery_mode)) add(std::move(mod));
+    file_watcher.files(watched);
     for (const auto& adapter : adapters) if (adapter.mod.id.rfind("config_", 0) != 0 && !builtin_ids.contains(adapter.mod.id))
         custom_ids.insert(adapter.mod.id);
     for (const auto& adapter : adapters) if (adapter.mod.id.rfind("config_", 0) == 0) generic_ids.insert(adapter.mod.id);
@@ -415,15 +455,19 @@ void load_adapters(const std::filesystem::path& plugins) {
     }
 }
 
-void check_custom_adapters() {
+void check_custom_adapters(bool notified = false) {
     if (runner_root.empty()) return;
     const auto folder = runner_root / "plugins/universal_settings/adapters";
     std::error_code error;
     std::map<std::filesystem::path, std::filesystem::file_time_type> current;
+    std::map<std::filesystem::path, std::string> contents;
     for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
-        if (it->is_regular_file() && universal::ini::lower(it->path().extension().string()) == ".ini")
+        if (it->is_regular_file() && universal::ini::lower(it->path().extension().string()) == ".ini") {
             current[it->path()] = stamp(it->path());
-    if (current == custom_adapter_files && custom_manifests(runner_root / "plugins") == custom_manifest_stamps) return;
+            if (notified) contents[it->path()] = file_contents(it->path());
+        }
+    if (current == custom_adapter_files && custom_manifests(runner_root / "plugins") == custom_manifest_stamps &&
+        (!notified || (contents == custom_adapter_contents && manifest_contents(runner_root / "plugins") == custom_manifest_contents))) return;
     load_adapters(runner_root / "plugins");
     publish_adapters();
 }
@@ -567,6 +611,7 @@ void save(const std::string& id, const std::string& key, const std::string& valu
                 (void)publish(adapter); // show what the file really says
             } else if (changed) {
                 adapter.stamp = stamp(adapter.file);
+                adapter.content = file_contents(adapter.file);
                 log(VISE_LOG_INFO, "universal_settings: " + id + ": " + key + " = " + value + ", saved to " + adapter.file.filename().string());
                 schedule_reload(adapter.mod);
                 for (const auto& dependent : adapter.mod.switches) {
@@ -891,6 +936,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             legacy_own_config_path = plugin.parent_path() / "universal_settings_config.ini";
         load_own_config();
         load_adapters(plugin.parent_path());
+        file_watcher.directory(runner_root / "plugins");
+        file_watcher.directory(runner_root / "mods");
+        file_watcher.directory(runner_root / "mods" / "vicehook");
+        file_watcher.directory(runner_root / "scripts");
+        file_watcher.directory(runner_root / "packages", true);
     }
     if (host->subscribe_event(host->ctx, text(universal::menu_pipe::scan_event), &on_scan, nullptr, &state.scan) != VISE_OK ||
         host->subscribe_event(host->ctx, text(universal::menu_pipe::set_event), &on_set, nullptr, &state.set) != VISE_OK ||
@@ -914,6 +964,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         // The game's ticks stop while it is paused, which is when the page is open.
         ULONGLONG last_save = 0;
         ULONGLONG last_check = 0;
+        ULONGLONG notification = 0;
         for (bool open = false; saving.load(); Sleep(20)) {
             const bool was = open;
             open = page.ready() && page.is_open();
@@ -923,7 +974,13 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             }
             if (open) poll_controller();
             else if (was) { page.reset_controller(); state.controller_last_poll.store(0); }
-            if (open && now - last_check >= 2000) { check_files(); last_check = now; }
+            if (file_watcher.changed() && !notification) notification = now + 100;
+            if ((notification && now >= notification) || (open && now - last_check >= 2000)) {
+                const bool notified = notification && now >= notification;
+                if (notified) notification = 0;
+                check_files(notified);
+                last_check = now;
+            }
         }
     });
     script_reloader = std::thread([] {
@@ -969,6 +1026,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     state.page = {}; state.page_gone = {}; state.script_reload = {};
     if (state.tick.id) host->unregister_tick(host->ctx, state.tick);
     state.host = nullptr; state.scan = {}; state.set = {}; state.invoke = {}; state.tick = {}; state.discover = {}; state.changed = {};
+    file_watcher.clear();
     state.running.store(false); state.requested = false; state.enabled = false; state.pipe_attempted = false;
     set_controller_fine(false);
 }

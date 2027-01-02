@@ -103,6 +103,10 @@ IDs must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. Labels and descriptions
 must be non-empty strings of at most 256 bytes when present. In native help,
 use `~n~` for explicit line breaks; literal newlines are converted to spaces.
 A registration replaces the previous definition for the same mod ID while preserving values that remain valid.
+If a generic `config_<filename>` page (`sync = true`) matches a cooperating mod ID after
+ignoring case and punctuation, the cooperating registration takes precedence
+in either load order. For example, `config_NoWitnesses` is suppressed when
+`no_witnesses` registers.
 Each registration supports up to 16,383 settings. The native switch provider
 supports 16,383 switch slots globally; native Settings Pages separately limit
 rows to 512 globally. Spread large registrations across ticks to avoid VISE's

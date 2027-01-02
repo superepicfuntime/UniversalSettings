@@ -7,6 +7,8 @@ and validation. The [adapter guide](docs/ADAPTERS.md) and
 [event protocol](docs/PROTOCOL.md) own their respective technical details.
 Use [TODO.md](TODO.md) for open work and [CHANGELOG.md](CHANGELOG.md) for
 feature history; do not infer publication status from the manifest version.
+- Follow [Moonpool Mod Manager instructions](docs/MOONPOOL.md) for staging,
+  deploying, or switching test versions when explicitly authorized.
 
 ## Deployment
 

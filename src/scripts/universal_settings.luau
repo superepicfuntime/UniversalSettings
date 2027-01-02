@@ -167,6 +167,18 @@ local function gone(modId: string)
     native:gone(modId)
 end
 
+local function normalized(value: string): string
+    return (string.gsub(string.lower(value), "[^%w]", ""))
+end
+
+local function generic(id: string, sync: boolean?): boolean
+    return sync == true and string.sub(id, 1, 7) == "config_"
+end
+
+local function matchingGeneric(id: string, owner: string, sync: boolean?): boolean
+    return generic(id, sync) and normalized(string.sub(id, 8)) == normalized(owner)
+end
+
 hubs = Hubs.new(registry, function(event: string, payload: any) vise.events.emit(event, payload) end,
     offer, gone, emitChange)
 
@@ -278,6 +290,21 @@ vise.events.on(EVENT_REGISTER, function(payload)
         return
     end
     if not complete then return end
+    if typeof(modId) == "string" and generic(modId, payload.mod.sync) then
+        for _, mod in registry:list() do
+            if not generic(mod.definition.id, mod.definition.sync) and matchingGeneric(modId, mod.definition.id, payload.mod.sync) then
+                emitResult("register", modId, nil, true, nil)
+                return
+            end
+        end
+    elseif typeof(modId) == "string" then
+        for _, mod in registry:list() do
+            if matchingGeneric(mod.definition.id, modId, mod.definition.sync) then
+                registry:unregister(mod.definition.id)
+                gone(mod.definition.id)
+            end
+        end
+    end
     local ok, err = registry:register(payload.mod, settings)
     if ok then
         for _, page in payload.mod.menu_pages or {} do

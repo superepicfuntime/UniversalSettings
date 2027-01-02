@@ -92,9 +92,11 @@ An adapter can opt out with `discover=0`.
 ### File edits and reloads
 
 File-backed settings are written immediately and refresh when their original
-config changes externally. Changes made only in a mod's in-memory menu cannot
-be observed unless it writes its config. Values outside an adapter's supported
-range are not shown or overwritten. A mod manager's own copy is not changed,
+config changes externally. Windows file notifications detect edits and atomic
+replacements promptly; a two-second scan remains as a fallback. This also
+works while the native page is paused. Changes made only in a mod's in-memory
+menu cannot be observed unless it writes its config. Values outside an
+adapter's supported range are not shown or overwritten. A mod manager's own copy is not changed,
 so reinstalling through that manager may restore its original settings.
 
 Settings marked **(restart to apply)** belong to mods that read their config
@@ -118,13 +120,15 @@ The following mods have file-backed adapters. Only installed mods are shown.
 | Adrenaline Plus | No Filter |
 | AnyRack | PandaMart |
 | Better Exhaust Flames | Sorry Officer! |
-| Fair Races | Sprint Indoors & Hotel Fast Travel |
+| Better Partner | Sprint Indoors & Hotel Fast Travel |
+| Fair Races | SteamControllerPlus |
 | Faster Startup | Subtitles Plus |
 | Fluid Smoke Dynamics | That RV Life |
 | GPS Arrows | Trunk Plus |
 | GTA6 Custom Radio | VI Ammo Capacity |
 | Help Me! | ViceGarage |
 | HUD Meters | ViceGarageBoats |
+| Lively NPCs | ViseTweaks |
 | MakeWay | Wear Hat, Mask & Glasses Together |
 | Native First Person | x3GPS |
 | Native Quit | Zombix Plus |
@@ -148,6 +152,15 @@ The following mods have file-backed adapters. Only installed mods are shown.
   **Missing (restore default)**. Restore Default/All can add them without
   changing unrelated config. Explicit unbound/blocked tokens are supported
   only when documented; there is no key capture or global input interception.
+- **SteamControllerPlus** exposes haptic gain, crash boost and thresholds,
+  plus all four paddle bindings. It watches its original config live.
+- **Better Partner** exposes prompts, diagnostics and wheel artwork settings;
+  **Lively NPCs** exposes density, behavior and combat choices. Both adapters
+  watch their original configs live. **ViseTweaks** exposes startup and
+  diagnostic switches that require a restart.
+- **No Witnesses** provides its own settings registration, including the
+  officer sight slider, and watches its INI live; generic duplicate switches
+  are suppressed.
 - **x3GPS** exposes route, minimap, arrow, and turn controls. Its config
   beside the installed DLL takes precedence over a duplicate in `plugins`.
 - **HUD Meters** supports ViceHook and VISE layouts. **No Filter**, **Help

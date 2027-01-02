@@ -237,10 +237,50 @@ int main(int argc, char** argv) {
             installed.emplace(mod.id, std::make_pair(mod, copy));
         }
     }
+    if (!installed.contains("steam-controller-plus")) {
+        for (const char* text : ini::embedded) for (auto& mod : ini::parse_manifest(text)) if (mod.id == "steam-controller-plus") {
+            const std::string config = "[Haptics]\nGeneralGain=100\nCrashBoost=0\nCrashMinDamage=3\nCrashMinSpeedDrop=8\n"
+                "[RearButtons]\nR4=None\nL4=None\nR5=None\nL5=None\n";
+            const auto staged = staging / "plugins/SteamControllerPlus.ini";
+            const auto copy = root / "plugins/SteamControllerPlus.ini";
+            spill(staged, config);
+            fs::create_hard_link(staged, copy);
+            SetFileAttributesW(copy.c_str(), FILE_ATTRIBUTE_READONLY);
+            spill(root / "plugins/SteamControllerPlus.asi", "");
+            originals[mod.id] = config;
+            installed.emplace(mod.id, std::make_pair(mod, copy));
+        }
+    }
+    for (const char* text : ini::embedded) for (auto& mod : ini::parse_manifest(text)) {
+        if ((mod.id != "better-partner" && mod.id != "lively-npcs" && mod.id != "vise-tweaks") || installed.contains(mod.id)) continue;
+        const auto relative = std::string(mod.id == "better-partner" ? "plugins/BetterPartner" :
+            mod.id == "lively-npcs" ? "plugins/LivelyNPCs" : "plugins/ViseTweaks");
+        std::string config;
+        for (const auto& item : mod.switches) {
+            if (config.find("[" + item.section + "]") == std::string::npos) config += "[" + item.section + "]\n";
+            config += item.key + "=" + (item.kind == ini::Kind::toggle ? (item.preset == "1" ? "true" : "false") : item.preset) + "\n";
+        }
+        const auto staged = staging / (relative + ".ini"), copy = root / (relative + ".ini");
+        spill(staged, config);
+        fs::create_hard_link(staged, copy);
+        SetFileAttributesW(copy.c_str(), FILE_ATTRIBUTE_READONLY);
+        spill(root / (relative + ".asi"), "");
+        originals[mod.id] = config;
+        installed.emplace(mod.id, std::make_pair(mod, copy));
+    }
     expect(!installed.empty(), "the runner folder has no supported mods");
     spill(root / "plugins/MysteryMod.asi", "");
     spill(root / "plugins/MysteryMod.ini", "[Main]\r\n; Label: Cool Thing\r\n; Description: Keep this comment\r\n; Default: false\r\nCoolThing = \"Yes\" ; keep me\r\nAmount = 1\r\n");
     spill(root / "scripts/MysteryMod.luau", "vise.log(\"mystery: loaded\")\n");
+    if (!fs::exists(runner / "plugins/NoWitnesses.asi")) {
+        spill(root / "plugins/NoWitnesses.asi", "");
+        spill(root / "plugins/NoWitnesses.ini", "[NoWitnesses]\nenabled=true\nsight=50\n");
+        spill(root / "scripts/no_witnesses.luau",
+            "local function register() vise.events.emit(\"universal_settings:register\", { protocol=1, mod={id=\"no_witnesses\",name=\"No Witnesses\",live=\"menu\"}, settings={"
+            "{id=\"sight\",label=\"Officer sight\",type=\"integer\",default=50,min=20,max=100,step=5},"
+            "{id=\"enabled\",label=\"No Witnesses\",type=\"boolean\",default=true} } }) end\n"
+            "vise.events.on(\"universal_settings:discover\", register)\nregister()\n");
+    }
     spill(root / "scripts/menu_action_fixture.luau",
         "vise.events.on(\"fixture:open_menu\", function(p) if p.mod_id == \"menu_action\" then vise.log(\"menu action fixture: opened\") end end)\n"
         "local function register() vise.events.emit(\"universal_settings:register\", { protocol=1, mod={id=\"menu_action\",name=\"Action Fixture\",menu_event=\"fixture:open_menu\"}, settings={} }) end\n"
@@ -307,6 +347,9 @@ int main(int argc, char** argv) {
     expect(!menu.contains("Mod Settings"), "the Mod Settings backup page is still registered");
     expect(menu.contains("Universal Settings") && menu.contains("Mystery Mod"), "Universal Settings or a discovered mod has no individual entry");
     expect(menu.contains("PandaMart"), "PandaMart did not register a native entry");
+    expect(menu.contains("SteamControllerPlus"), "SteamControllerPlus did not register under default discovery");
+    expect(menu.contains("Better Partner") && menu.contains("Lively NPCs") && menu.contains("ViseTweaks"),
+           "current mod adapters did not register under default discovery");
     expect(menu.contains("Action Fixture"), "a cooperating mod with only a menu action had no native entry");
     expect(menu.size() == core.pause_entry_count(), "an entry did not open its own native page");
     if (installed.contains("gta6_custom_radio")) expect(!menu.contains("GTA6 Custom Radio"),
@@ -326,6 +369,12 @@ int main(int argc, char** argv) {
         if (paused) active = opened;
         for (const auto& page : game().settings_pages) if (page.active && page.id == opened) expect(page.title == name, name + " opened the wrong native page");
     };
+    if (fs::exists(root / "scripts/no_witnesses.luau")) {
+        expect(menu.contains("No Witnesses"), "No Witnesses did not register a native entry");
+        select("No Witnesses");
+        expect(find("No Witnesses", "Officer sight").has_value() && !find("No Witnesses", "Enabled"),
+               "generic No Witnesses switches replaced or duplicated the cooperating sight slider");
+    }
     select("Universal Settings");
     expect(find("Universal Settings", "Discover VISE Menu switches").has_value(), "our own switch is missing");
     expect(!menu.contains("VISE"), "VISE's own settings were added");
@@ -653,6 +702,18 @@ int main(int argc, char** argv) {
     expect(until([&] { return value(*mystery) == 1; }), "an external config edit did not refresh the open native page while paused");
     spill(root / "plugins/MysteryMod.ini", "[Main]\r\n; Label: Cool Thing\r\n; Description: Keep this comment\r\n; Default: false\r\nCoolThing = \"No\" ; keep me\r\nAmount = 1\r\n");
     expect(until([&] { return value(*mystery) == 0; }), "the external config fixture was not restored");
+    const auto mystery_path = root / "plugins/MysteryMod.ini";
+    const auto mystery_temp = root / "plugins/MysteryMod.tmp";
+    const auto mystery_stamp = fs::last_write_time(mystery_path);
+    spill(mystery_temp, "[Main]\r\n; Label: Cool Thing\r\n; Description: Keep this comment\r\n; Default: false\r\nCoolThing = \"Yes\" ; keep me\r\nAmount = 1\r\n");
+    fs::last_write_time(mystery_temp, mystery_stamp);
+    expect(MoveFileExW(mystery_temp.c_str(), mystery_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0,
+           "the external notification fixture could not replace the config");
+    bool notified = false;
+    for (int i = 0; i < 240 && !notified; ++i) { notified = value(*mystery) == 1; if (!notified) Sleep(5); }
+    expect(notified, "a Windows notification did not refresh a paused INI with an unchanged timestamp promptly");
+    spill(mystery_path, "[Main]\r\n; Label: Cool Thing\r\n; Description: Keep this comment\r\n; Default: false\r\nCoolThing = \"No\" ; keep me\r\nAmount = 1\r\n");
+    expect(until([&] { return value(*mystery) == 0; }), "the external config fixture was not restored after notification");
     if (piped) {
         select("Demo");
         const auto rain = find("Demo", "Rain");

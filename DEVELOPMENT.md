@@ -78,8 +78,8 @@ To check the local package manifest and payload hashes:
 ```
 
 The validator checks metadata and SHA-256 hashes for all packaged files,
-including the shipped config and license. `-SkipNative` keeps an existing bridge in the
-manifest when present; it does not compile native changes.
+including the shipped config and license. `-SkipNative` keeps an existing
+bridge in the manifest when present; it does not compile native changes.
 
 ## Continuous integration
 
@@ -102,6 +102,7 @@ GitHub release. See [the workflow](.github/workflows/ci.yml) for exact flags.
 | `src\native\ini_adapter.hpp` | Adapter manifest parsing, config reads/writes, generic discovery, and registration payloads. |
 | `src\native\settings_page.hpp` | Native GTA VI page, tab and row layout, slider synchronization, and change polling. |
 | `src\native\controller.hpp` | Controller trigger polling and repeat handling. |
+| `src\native\file_watch.hpp` | Windows directory notifications and retry for watched INI paths. |
 | `src\native\own_config.hpp` | Universal Settings' own config, embedded documentation, and generated example. |
 | `src\native\vise_menu_pipe.hpp` | VISE Menu's local control pipe and event handling. |
 | `src\native\json.hpp` | Lightweight JSON event-payload reader. |
@@ -120,6 +121,13 @@ adapters use the original mod's config as the source of truth. The native
 bridge handles writes while the game is paused. The older
 `vise-mod-settings.asi` provider is a fallback for switches only, not a
 replacement for VISE's native Settings Pages.
+
+INI change detection uses directory notifications and a two-second fallback.
+Watched file directories are reconciled when adapters change; missing paths
+fall back to an existing ancestor and are retried. Notifications compare file
+contents when timestamps have not changed, so atomic replacements remain
+observable while the settings page is paused. Config text is parsed once per
+publication, then reused for supplemental discovery and row lookup.
 
 See the [adapter guide](docs/ADAPTERS.md) for manifest fields and the
 [event protocol](docs/PROTOCOL.md) for cooperating mods.
@@ -178,5 +186,5 @@ To prepare a GitHub release asset after validation, archive the contents of
 
 ```powershell
 $payload = @(Get-ChildItem -LiteralPath release | ForEach-Object { $_.FullName })
-Compress-Archive -LiteralPath $payload -DestinationPath build\UniversalSettings-1.0.0.zip -Force
+Compress-Archive -LiteralPath $payload -DestinationPath build\UniversalSettings-1.1.0.zip -Force
 ```

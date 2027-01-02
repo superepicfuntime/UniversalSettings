@@ -57,10 +57,16 @@ carried over when the standard file still has shipped defaults. The retired
 Alternatively, put `.ini` adapters in `plugins\universal_settings\adapters`.
 The optional folder is checked while the game is running; edits, additions,
 and removals are picked up without recompiling, including while the native
-settings page is paused. Built-in adapters take
+settings page is paused. Windows file notifications prompt a refresh; a
+two-second scan is retained as a fallback. Built-in adapters take
 precedence, then `UniversalSettings.ini`, the legacy `universal_settings.ini`,
 and folder files in filename order.
 A local adapter cannot replace a built-in ID.
+
+If a mod also registers through the event protocol, prefer that registration
+when it owns its settings. A matching generic config page is suppressed while
+the cooperating registration is active, so native sliders and choices are not
+replaced by inferred switches.
 
 `discovery_mode` controls automatic settings detection:
 

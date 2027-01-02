@@ -113,6 +113,52 @@ T.test("a late file adapter removes an already-discovered VISE Menu duplicate", 
     T.truthy(offers.reverse)
 end)
 
+T.test("deployed mod menu IDs suppress their VISE Menu duplicates", function()
+    vise.events.emit("universal_settings:vise_menu_page", { ok = true, cmd = "list_rows", offset = 0, count = 2,
+        truncated = false, rows = {
+            { id = "ext_better_partner/on", page = "ext_better_partner", label = "On", kind = "toggle", bindable = true, value = true },
+            { id = "ext_lively_npcs/on", page = "ext_lively_npcs", label = "On", kind = "toggle", bindable = true, value = true },
+        } })
+    T.wait(100)
+    T.truthy(offers.vise_menu_ext_better_partner)
+    T.truthy(offers.vise_menu_ext_lively_npcs)
+    vise.events.emit("universal_settings:register", { protocol = 1, mod = { id = "better-partner", name = "Better Partner", menu_pages = { "ext_better_partner" } },
+        settings = { { id = "on", label = "On", type = "boolean", default = true } } })
+    vise.events.emit("universal_settings:register", { protocol = 1, mod = { id = "lively-npcs", name = "Lively NPCs", menu_pages = { "ext_lively_npcs" } },
+        settings = { { id = "on", label = "On", type = "boolean", default = true } } })
+    T.wait(100)
+    T.equal(offers.vise_menu_ext_better_partner, nil)
+    T.equal(offers.vise_menu_ext_lively_npcs, nil)
+end)
+
+T.test("a cooperating mod owns its matching generic config in either load order", function()
+    local generic = { id = "config_NoWitnesses", name = "No Witnesses", sync = true }
+    local own = { id = "no_witnesses", name = "No Witnesses", live = "menu" }
+    local switches = { { id = "enabled", label = "Enabled", type = "boolean", default = true } }
+    vise.events.emit("universal_settings:register", { protocol = 1, mod = generic, settings = switches })
+    T.wait(100)
+    T.truthy(offers.config_NoWitnesses)
+    vise.events.emit("universal_settings:register", { protocol = 1, mod = own, settings = {
+        { id = "sight", label = "Sight", type = "integer", default = 50, min = 20, max = 100, step = 5 },
+    } })
+    T.wait(100)
+    T.equal(offers.config_NoWitnesses, nil)
+    T.truthy(pages.no_witnesses)
+    T.equal(pages.no_witnesses.rows[1].id, "sight")
+    vise.events.emit("universal_settings:register", { protocol = 1, mod = generic, settings = switches })
+    T.wait(100)
+    T.equal(offers.config_NoWitnesses, nil)
+    T.equal(pages.no_witnesses.rows[1].id, "sight")
+    vise.events.emit("universal_settings:register", { protocol = 1, mod = { id = "another_mod", name = "Another Mod" }, settings = switches })
+    vise.events.emit("universal_settings:register", { protocol = 1, mod = { id = "config_AnotherMod", name = "Another Mod", sync = true }, settings = switches })
+    T.wait(100)
+    T.truthy(offers.another_mod)
+    T.equal(offers.config_AnotherMod, nil)
+    vise.events.emit("universal_settings:register", { protocol = 1, mod = { id = "config_owner", name = "Owner" }, settings = switches })
+    T.wait(100)
+    T.truthy(offers.config_owner)
+end)
+
 T.test("the script loads and answers the provider with its own switch", function()
     vise.events.emit("vise-mod-settings:ask", {})
     T.wait(200)

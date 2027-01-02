@@ -923,6 +923,32 @@ inline const Line* find(const std::vector<Line>& all, const Switch& item) {
     return nullptr;
 }
 
+class LineIndex {
+public:
+    explicit LineIndex(const std::vector<Line>& lines) {
+        for (const auto& line : lines) if (!line.key.empty()) {
+            const auto key = lower(line.key);
+            const auto section = lower(line.section);
+            exact_.try_emplace({section, key}, &line);
+            first_.try_emplace(key, &line);
+        }
+    }
+
+    const Line* find(const Switch& item) const {
+        const auto key = lower(item.key);
+        if (item.section.empty()) {
+            const auto found = first_.find(key);
+            return found == first_.end() ? nullptr : found->second;
+        }
+        const auto found = exact_.find({lower(item.section), key});
+        return found == exact_.end() ? nullptr : found->second;
+    }
+
+private:
+    std::map<std::pair<std::string, std::string>, const Line*> exact_;
+    std::map<std::string, const Line*> first_;
+};
+
 inline const Line* dependency_line(const std::string& key, const std::vector<Line>& all) {
     Switch condition;
     const auto dot = key.find('.');
@@ -1228,7 +1254,11 @@ inline std::optional<fs::path> locate(const Mod& mod, const fs::path& root) {
     return std::nullopt;
 }
 
-inline bool discover_settings(Mod& mod, const std::string& text, Discovery mode = Discovery::standard) {
+inline std::vector<Line> config_lines(const Mod& mod, const std::string& text) {
+    return script_file(mod.file) ? script_lines(text) : lines(text);
+}
+
+inline bool discover_settings(Mod& mod, const std::vector<Line>& all, Discovery mode = Discovery::standard) {
     if (!mod.discover) return false;
     std::set<std::string> keys, ids;
     for (const auto& item : mod.switches) {
@@ -1237,7 +1267,6 @@ inline bool discover_settings(Mod& mod, const std::string& text, Discovery mode 
         ids.insert(lower(item.id));
     }
     std::vector<Switch> discovered;
-    const auto all = script_file(mod.file) ? script_lines(text) : lines(text);
     for (const auto& line : all) {
         if (line.key.empty() || line.header || (line.quoted && script_file(mod.file))) continue;
         auto inferred = infer_setting(line, mode);
@@ -1265,14 +1294,18 @@ inline bool discover_settings(Mod& mod, const std::string& text, Discovery mode 
     return true;
 }
 
-inline std::vector<Row> rows(const Mod& mod, const std::string& text) {
+inline bool discover_settings(Mod& mod, const std::string& text, Discovery mode = Discovery::standard) {
+    return mod.discover && discover_settings(mod, config_lines(mod, text), mode);
+}
+
+inline std::vector<Row> rows(const Mod& mod, const std::vector<Line>& all) {
     std::vector<Row> out;
-    const auto all = script_file(mod.file) ? script_lines(text) : lines(text);
+    const LineIndex index(all);
     struct Located { const Switch* item; const Line* line; size_t order; };
     std::vector<Located> found;
     for (const auto& item : mod.switches) {
         if (item.key.empty() || item.invalid) continue;
-        const auto* line = find(all, item);
+        const auto* line = index.find(item);
         if (!line && (item.if_present || script_file(mod.file))) continue;
         found.push_back({&item, line, found.size()});
     }
@@ -1296,7 +1329,8 @@ inline std::vector<Row> rows(const Mod& mod, const std::string& text) {
         const auto category = !item.category.empty() ? item.category : line && !line->heading.empty() ? line->heading : item.section;
         const auto category_id = !item.category.empty() ? "adapter" + lower(item.category) : line && !line->category_id.empty() ? line->category_id :
             item.section.empty() ? std::string{} : "section" + lower(item.section) + ":1";
-        const auto info = line ? metadata(*line) : Metadata{};
+        const auto info = line && (!item.discovered && (item.label.empty() || item.help.empty() || !item.explicit_default)) ?
+            metadata(*line) : Metadata{};
         const auto label = item.label.empty() ? info.label : std::string{};
         auto help = item.help.empty() ? info.help : std::string{};
         if (missing) {
@@ -1308,6 +1342,10 @@ inline std::vector<Row> rows(const Mod& mod, const std::string& text) {
         out.push_back({&item, *value == "true", missing ? missing_binding : *value, category, category_id, label, help, preset, min, max, missing});
     }
     return out;
+}
+
+inline std::vector<Row> rows(const Mod& mod, const std::string& text) {
+    return rows(mod, config_lines(mod, text));
 }
 
 // Mod managers deploy read-only hard links to their own copy. Editing in place would change that
