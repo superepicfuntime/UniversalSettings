@@ -33,7 +33,9 @@ describes local build output and safety rules.
 
 Each supported mod gets an individual page and entry when it does not already
 have one; there is no combined backup page. Universal Settings has its own
-entry for its options. Native controls include switches, sliders, choices,
+entry for its options. Entries it adds for other mods end in **[US]** (for
+example, `PandaMart [US]`); this means **Universal Settings**. Mod-owned
+entries keep their original names. Native controls include switches, sliders, choices,
 Restore Default, and Restore All. The latter resets all tabs of the active mod,
 not other mods. Cooperating mods can also expose an
 [Open Mod Menu action](docs/PROTOCOL.md#register-a-mod).
@@ -50,18 +52,20 @@ If VISE Plugins is full, additional entries cannot be added.
   edit the same setting and stay synchronized. VISE 1.2 may display paired
   whole-number sliders with decimal formatting.
 - Holding **Shift** on a focused coarse slider temporarily uses its fine step
-  when VISE grants keyboard input; releasing Shift restores the coarse step.
+  when VISE grants keyboard input; releasing Shift restores the regular step.
+  The focused row's D-pad help follows this change when VISE supports live help.
 - **L2/R2 coarse adjustment** is on by default. L2 decreases and R2 increases
   by the configured coarse step; holding repeats. Automatic steps balance ten
   regular steps against 20% of the range, with a minimum of 5%; small ranges
   can use two regular steps. It polls SDL3/XInput while the page is open,
   with VISE's GameInput fallback when neither is connected. Analog sticks
   are unchanged.
-- Bottom help shows L2/R2 icons and their coarse step when enabled. These are
-  native row-help prompts, not additions to VISE's stock footer. Help uses
-  `~n~` between descriptions and details, with a blank line before controller
-  prompts. Scaled settings also show their calculated current value. Live help
-  updates require VISE to expose `settings_page_row_set_help`.
+- Bottom help shows the D-pad Left/Right step for numeric sliders, followed by
+  L2/R2 and their coarse step when enabled. These are native row-help prompts,
+  not additions to VISE's stock footer. Different points use `~n~`; a blank
+  line separates controller prompts from the description or other details.
+  Scaled settings also show their calculated current value. Live help updates
+  require VISE to expose `settings_page_row_set_help`.
 
 ### Where settings come from
 
@@ -103,7 +107,8 @@ Settings marked **(restart to apply)** belong to mods that read their config
 only at startup. GPS Arrows, Fluid Smoke Dynamics, and Subtitles Plus reread
 their files live. Sprint Indoors supports ViceHook reload (Insert). Custom
 Radio and Fair Races generally require a restart; Custom Radio's radio-wheel
-visibility has a separate live exception. Unknown watchers are marked unverified.
+visibility has a separate live exception. Native help only notes when a restart
+is required; it does not announce live, manual-reload, or unverified behavior.
 
 Cooperating scripts can subscribe to `universal_settings:reload` or declare a
 custom reload event. Native plugin reloads require an explicit opt-in.
@@ -119,27 +124,35 @@ The following mods have file-backed adapters. Only installed mods are shown.
 | --- | --- |
 | Adrenaline Plus | No Filter |
 | AnyRack | PandaMart |
-| Better Exhaust Flames | Sorry Officer! |
-| Better Partner | Sprint Indoors & Hotel Fast Travel |
-| Fair Races | SteamControllerPlus |
-| Faster Startup | Subtitles Plus |
-| Fluid Smoke Dynamics | That RV Life |
-| GPS Arrows | Trunk Plus |
-| GTA6 Custom Radio | VI Ammo Capacity |
-| Help Me! | ViceGarage |
-| HUD Meters | ViceGarageBoats |
-| Lively NPCs | ViseTweaks |
-| MakeWay | Wear Hat, Mask & Glasses Together |
-| Native First Person | x3GPS |
-| Native Quit | Zombix Plus |
+| Better Exhaust Flames | Side Mission Markers |
+| Better Partner | Sorry Officer! |
+| Fair Races | Special Weapons Buyable |
+| Faster Startup | Sprint Indoors & Hotel Fast Travel |
+| Fluid Smoke Dynamics | SteamControllerPlus |
+| GPS Arrows | Subtitles Plus |
+| GTA6 Custom Radio | That RV Life |
+| Help Me! | Trunk Plus |
+| Honest Races | Under Cover Carry |
+| HUD Meters | VI Ammo Capacity |
+| Immersive Clothing | ViceGarage |
+| Lively NPCs | ViceGarageBoats |
+| MakeWay | VISE Realistic Guns: Armor Pierce |
+| Native First Person | VISE Realistic Guns: Caliber |
+| Native Quit | VISE Realistic Guns: Gun Stats |
+| VISE Realistic Guns: Headshot Lethal | VISE Realistic Guns: Lethal |
+| ViseTweaks | Wear Hat, Mask & Glasses Together |
+| x3GPS | x3Inferno |
+| Zombix Plus | |
 
 - **Better Shopping** and **Better ATMs** use their original Mod Settings
   registrations. Universal Settings provides controls when that hub is absent.
   Active Mod Settings or Leonida MCM ownership suppresses matching duplicate
   pages.
-- **PandaMart** exposes selected prices and the drawn-home floor switch. Its
-  large vehicle and furniture price lists remain in the original config and
-  are not auto-discovered in aggressive mode.
+- **PandaMart 9.0.2** exposes feature switches (restart required), home-life
+  settings, selected property, yacht and cruise prices, and business-retention
+  settings. Price changes are read live by PandaMart. Its large vehicle,
+  furniture and dealer catalogs stay in the original config and are not
+  auto-discovered in aggressive mode.
 - **ViceGarage** and **ViceGarageBoats** expose None/All for free properties;
   custom lists remain in their original files.
 - **PandaMart**, **ViceGarage**, and **ViceGarageBoats** prices display in
@@ -163,6 +176,16 @@ The following mods have file-backed adapters. Only installed mods are shown.
   are suppressed.
 - **x3GPS** exposes route, minimap, arrow, and turn controls. Its config
   beside the installed DLL takes precedence over a duplicate in `plugins`.
+- **Honest Races** exposes opponent speed and game speed changes; **x3Inferno**
+  exposes aircraft wreck fire and smoke and watches its config live.
+- **Immersive Clothing** watches its original config live; processor threads
+  require a restart. **Under Cover Carry** exposes concealment, size rules,
+  trunk recall and controls from its personal config.
+- **Special Weapons Buyable** exposes selected shop switches and prices;
+  **Side Mission Markers** exposes its master switch and marker style.
+- **VISE Realistic Guns** covers Caliber, Gun Stats, Lethal, Armor Pierce
+  (now Realistic Vests), and Headshot Lethal (now Realistic Wounds). Gun Stats
+  leaves unlisted gun entries and `stock` values alone.
 - **HUD Meters** supports ViceHook and VISE layouts. **No Filter**, **Help
   Me!**, and **Sorry Officer!** edit only their original Luau `SETTINGS`
   assignments.
@@ -177,8 +200,8 @@ The following mods have file-backed adapters. Only installed mods are shown.
   scientific notation. It limits native settings to 512 rows globally and eight
   tabs per mod. Universal Settings targets 24 rows per tab and caps each at 64
   for stability. Sections stay together when possible. VISE caps help at 255
-  bytes; long descriptions are shortened to preserve calculated values and
-  controller prompts.
+  bytes; long descriptions are shortened to preserve calculated values, restart
+  notes, and complete D-pad and trigger prompts.
 - Mods with settings only in memory, dynamic menus, or non-standard formats
   need another integration path; file adapters cannot safely edit them.
 - Mods without a config learn about changes when you resume, because VISE

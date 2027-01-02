@@ -39,7 +39,8 @@ inline std::string format_help(const std::string& text) {
             const auto tail = text.substr(word == std::string::npos ? 0 : word + 1, i - (word == std::string::npos ? 0 : word + 1));
             const bool abbreviation = c == '.' && (tail == "e.g" || tail == "i.e" || tail == "vs" || tail == "etc" || tail == "Mr" || tail == "Dr" || tail == "St");
             if ((c == ';' || sentence) && !abbreviation && (c == ';' || tail.size() > 1)) {
-                out += c; out += "~n~"; ++i;
+                if (c == '.') out += c;
+                out += "~n~"; ++i;
                 continue;
             }
         }
@@ -66,6 +67,19 @@ inline std::string bounded_help(const std::string& text, size_t limit) {
     return text.substr(0, cut) + "...";
 }
 
+inline size_t help_separator(const std::string& first, bool blank) {
+    if (first.empty() || first.ends_with("~n~~n~")) return 0;
+    if (first.ends_with("~n~")) return blank ? 3 : 0;
+    return blank ? 6 : 3;
+}
+
+inline std::string join_help(const std::string& first, const std::string& second, bool blank = false) {
+    if (first.empty()) return second;
+    if (second.empty()) return first;
+    const auto separator = help_separator(first, blank);
+    return first + (separator == 6 ? "~n~~n~" : separator == 3 ? "~n~" : "") + second;
+}
+
 inline double slider_number(double value) {
     const auto rounded = std::strtod(ini::number(value, 6).c_str(), nullptr);
     return rounded == 0 ? 0 : rounded;
@@ -73,6 +87,14 @@ inline double slider_number(double value) {
 
 inline double slider_float(float value) {
     return slider_number(value);
+}
+
+inline std::string prompt_amount(double value) {
+    const auto amount = ini::shortest(value);
+    if (amount.size() <= 16 && (value == 0 || std::fabs(value) >= 0.000001)) return amount;
+    char compact[32];
+    std::snprintf(compact, sizeof(compact), "%.6g", value);
+    return compact;
 }
 
 inline std::string currency_label(double value) {
@@ -350,8 +372,7 @@ public:
                 auto fine = row;
                 fine.id += "@fine"; fine.label += " (fine)";
                 fine.step = row.fine_step; fine.fine_step = 0;
-                fine.help += (fine.help.empty() ? "" : "~n~") + std::string("Fine adjustment: ") + ini::shortest(fine.step) +
-                    " per press.~n~Changes the same setting as " + row.label + ".";
+                fine.help = join_help(fine.help, "Fine row.~n~Changes the same setting as " + row.label + ".");
                 part.rows.push_back(std::move(row)); part.rows.push_back(std::move(fine));
             } else part.rows.push_back(std::move(row));
         }
@@ -436,13 +457,18 @@ public:
         if (modifier_row_ && (!fine || modifier_row_ != focused)) {
             const auto previous = modifier_row_;
             modifier_row_ = 0;
-            for (const auto& built : rows_) if (built.row == previous) if (const auto* row = lookup(built))
-                set_step(built, *row, step_for(built, *row));
+            for (auto& built : rows_) if (built.row == previous) if (const auto* row = lookup(built)) {
+                if (set_step(built, *row, step_for(built, *row)))
+                    if (const auto mod = mods_.find(built.mod); mod != mods_.end()) refresh_help(built, *row, mod->second);
+            }
         }
         if (!fine || !focused || modifier_row_ == focused) return;
-        for (const auto& built : rows_) if (built.row == focused) if (const auto* row = lookup(built)) {
+        for (auto& built : rows_) if (built.row == focused) if (const auto* row = lookup(built)) {
             if (row->fine_step <= 0 || row->fine_step >= row->step) return;
-            if (set_step(built, *row, row->fine_step)) modifier_row_ = focused;
+            if (set_step(built, *row, row->fine_step)) {
+                modifier_row_ = focused;
+                if (const auto mod = mods_.find(built.mod); mod != mods_.end()) refresh_help(built, *row, mod->second);
+            }
             return;
         }
     }
@@ -744,10 +770,7 @@ private:
         const auto description = format_help(row.help);
         if (row.kind == VISE_SETTINGS_ROW_ACTION) return bounded_help(description, max_help_bytes);
         std::string details;
-        const auto detail = [&](const std::string& text) {
-            if (!details.empty()) details += "~n~";
-            details += text;
-        };
+        const auto detail = [&](const std::string& text) { details = join_help(details, text); };
         if (row.dollars) {
             const auto amount = dollar_amount(row.value * row.display_factor);
             detail("Current: " + amount + ".");
@@ -755,25 +778,46 @@ private:
         } else if (row.display_factor != 1 && (row.kind == VISE_SETTINGS_ROW_INT || row.kind == VISE_SETTINGS_ROW_FLOAT)) {
             detail("Current: " + ini::shortest(row.value * row.display_factor) + ".");
         }
-        const auto note = mod.restart ? "Restart the game to apply." : mod.live == "watch" ? "Applies live when the mod rereads its config."
-            : mod.live == "menu" ? "Applies live through VISE Menu." : mod.live == "reload" ? "Reload the mod (Insert) or restart to apply."
-            : mod.live == "unknown" ? "Saved; whether this mod applies it live is unverified." : "";
-        if (*note) detail(note);
-        if (controller_coarse_enabled_ && row.coarse_step > 0 &&
-            (row.kind == VISE_SETTINGS_ROW_INT || row.kind == VISE_SETTINGS_ROW_FLOAT)) {
-            const auto amount = ini::shortest(row.coarse_step);
-            const auto prompt = std::string("~INPUT_FRONTEND_LT~ -") + amount + " | ~INPUT_FRONTEND_RT~ +" + amount + ".";
-            if (!details.empty()) details += "~n~~n~";
-            details += prompt;
+        if (mod.restart) detail("Restart the game to apply.");
+        std::string controls;
+        if (row.kind == VISE_SETTINGS_ROW_INT || row.kind == VISE_SETTINGS_ROW_FLOAT) {
+            const auto prompt = [](const char* left, const char* right, double step) {
+                const auto amount = prompt_amount(step);
+                return std::string(left) + " -" + amount + " | " + right + " +" + amount + ".";
+            };
+            double step = row.step;
+            if (step <= 0) step = ini::default_step(row.whole ? ini::Kind::integer : ini::Kind::number, row.min, row.max, row.preset);
+            for (const auto& built : rows_) if (built.mod == mod.id && built.setting == row.id && built.row == modifier_row_)
+                if (row.fine_step > 0) { step = row.fine_step; break; }
+            if (step > 0) controls = prompt("~INPUT_FRONTEND_LEFT~", "~INPUT_FRONTEND_RIGHT~", step);
+            if (controller_coarse_enabled_ && row.coarse_step > 0)
+                controls = join_help(controls, prompt("~INPUT_FRONTEND_LT~", "~INPUT_FRONTEND_RT~", row.coarse_step));
         }
-        if (description.empty()) return bounded_help(details, max_help_bytes);
-        if (details.empty()) return bounded_help(description, max_help_bytes);
-        const bool control_first = details.rfind("~INPUT_FRONTEND_", 0) == 0;
-        const std::string separator = description.ends_with("~n~~n~") ? "" :
-            description.ends_with("~n~") ? (control_first ? "~n~" : "") : control_first ? "~n~~n~" : "~n~";
-        const auto budget = max_help_bytes - std::min(max_help_bytes, details.size() + separator.size());
-        const auto shortened = bounded_help(description, budget);
-        return shortened + (shortened.empty() ? "" : separator) + details;
+        if (controls.empty()) {
+            const auto generated = bounded_help(details, max_help_bytes);
+            if (generated.empty()) return bounded_help(description, max_help_bytes);
+            const auto budget = max_help_bytes - generated.size();
+            const auto separator = help_separator(description, false);
+            if (budget > separator && budget - separator >= 3) {
+                const auto shortened = bounded_help(description, budget - separator);
+                if (!shortened.empty()) return join_help(shortened, generated);
+            }
+            return generated;
+        }
+        const auto reserved = std::min(max_help_bytes, controls.size());
+        const auto detail_budget = max_help_bytes - reserved;
+        if (!details.empty() && detail_budget > 6) details = bounded_help(details, detail_budget - 6);
+        else details.clear();
+        const auto generated = join_help(details, controls, true);
+        const auto budget = max_help_bytes - std::min(max_help_bytes, generated.size());
+        const auto separator = help_separator(description, details.empty());
+        if (!description.empty() && budget > separator && budget - separator >= 3) {
+            auto shortened = bounded_help(description, budget - separator);
+            const auto actual = help_separator(shortened, details.empty());
+            if (shortened.size() + actual > budget) shortened = bounded_help(description, budget - actual);
+            if (!shortened.empty()) return join_help(shortened, generated, details.empty());
+        }
+        return bounded_help(generated, max_help_bytes);
     }
 
     void refresh_help(Built& built, const Row& row, const Mod& mod) {

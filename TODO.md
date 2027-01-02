@@ -29,6 +29,10 @@ for feature history and [README.md](README.md#limits) for player-facing limits.
   - Increased Stash Bag Size: always on, with no config.
   - ViceGaragePics: own phone settings; no config file.
   - Calmer NPC Vehicle Reactions: script constants only; no user settings surface.
+  - Dynamic Weather & Seasons and Cops Control Overhaul: own menus; verify
+    whether their persisted settings are exposed outside those menus.
+  - Better Speedometer and Kronos True Traffic: Kerosene-owned settings;
+    verify whether a separate file-backed integration is appropriate.
 - [ ] Add native text settings when VISE supports text entry.
 - [ ] Add native import/export menu entries; both already work through the
   [protocol](docs/PROTOCOL.md#import-and-export).
@@ -50,7 +54,8 @@ for feature history and [README.md](README.md#limits) for player-facing limits.
   through its native settings API. Universal Settings polls triggers
   independently when enabled; analog sticks are untouched.
 - VISE's native Settings Pages do not expose a custom footer. Controller
-  prompts are shown in row help; live updates require VISE's help-update API.
+  prompts are shown in row help: D-pad regular steps precede L2/R2 coarse
+  steps. Live updates require VISE's help-update API.
 - Mods with in-memory settings, dynamic menus, or non-standard formats need
   another integration path; file adapters cannot safely edit them.
 

@@ -31,7 +31,7 @@ namespace {
 constexpr const char* kName = "Universal Settings Bridge";
 // The generated vmod header overrides this fallback when using the build tools.
 #ifndef US_VERSION
-#define US_VERSION "1.1.0"
+#define US_VERSION "1.2.0"
 #endif
 #ifndef US_AUTHOR
 #define US_AUTHOR "SuperEpicFuntime"
@@ -712,6 +712,15 @@ vise_status_t add_entry(const std::string& name, vise_handle_t& handle) {
     return host->register_pause_entry(host->ctx, &desc, &handle);
 }
 
+std::string entry_label(const std::string& id, const std::string& name) {
+    constexpr const char* marker = " [US]";
+    if (id == "universal_settings") return universal::ini::bounded_text(name, 255);
+    if (universal::ini::lower(name).ends_with(" [us]")) return universal::ini::bounded_text(name, 255);
+    auto label = universal::ini::bounded_text(name, 255 - std::strlen(marker));
+    while (!label.empty() && label.back() == ' ') label.pop_back();
+    return label + marker;
+}
+
 void refresh_entries() {
     if (!state.host || !state.host->unregister_pause_entry) return;
     const auto mods = page.names();
@@ -764,8 +773,7 @@ void refresh_entries() {
             if (entry_failures.insert("").second) log(VISE_LOG_INFO, "universal_settings: VISE Plugins entry limit reached; no more individual mod pages can be added");
             break;
         }
-        auto label = name;
-        if (label.size() > 255) label.resize(255);
+        const auto label = universal::ini::bounded_text(name, 255);
         vise_handle_t handle{};
         const auto existing = label + " Settings";
         if (existing.size() <= 255) {
@@ -780,10 +788,19 @@ void refresh_entries() {
             if (probe == VISE_OK) (void)state.host->unregister_pause_entry(state.host->ctx, handle);
         }
         handle = {};
-        auto status = add_entry(label, handle);
+        const auto probe = add_entry(label, handle);
+        if (probe == VISE_ERR_ALREADY_REGISTERED) {
+            entry_failures.insert(id);
+            log(VISE_LOG_INFO, "universal_settings: " + name + " already has an entry in VISE Plugins; keeping its own");
+            continue;
+        }
+        if (probe == VISE_OK) (void)state.host->unregister_pause_entry(state.host->ctx, handle);
+        handle = {};
+        const auto marked = entry_label(id, name);
+        auto status = add_entry(marked, handle);
         if (status == VISE_OK) {
             entries[id] = {name, handle};
-            log(VISE_LOG_INFO, "universal_settings: open it with Pause > VISE Plugins > " + label);
+            log(VISE_LOG_INFO, "universal_settings: open it with Pause > VISE Plugins > " + marked);
         }
         else if (status == VISE_ERR_ALREADY_REGISTERED) {
             entry_failures.insert(id);

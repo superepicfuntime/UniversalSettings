@@ -186,5 +186,5 @@ To prepare a GitHub release asset after validation, archive the contents of
 
 ```powershell
 $payload = @(Get-ChildItem -LiteralPath release | ForEach-Object { $_.FullName })
-Compress-Archive -LiteralPath $payload -DestinationPath build\UniversalSettings-1.1.0.zip -Force
+Compress-Archive -LiteralPath $payload -DestinationPath build\UniversalSettings-1.2.0.zip -Force
 ```

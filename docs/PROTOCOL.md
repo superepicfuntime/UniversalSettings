@@ -25,7 +25,9 @@ Universal Settings' own page remains available.
 
 Registered settings appear under **Pause > VISE Plugins** as a dedicated entry for
 each mod without its own entry, drawn by VISE 1.2.0's native Settings Pages.
-There is no combined backup page:
+Entries created by Universal Settings end in `[US]`; the native page title stays
+the mod's original name. Mod-owned entries and Universal Settings' own entry
+are unchanged. There is no combined backup page:
 
 | Setting | Control |
 |---|---|
@@ -102,6 +104,10 @@ vise.events.emit("universal_settings:register", {
 IDs must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. Labels and descriptions
 must be non-empty strings of at most 256 bytes when present. In native help,
 use `~n~` for explicit line breaks; literal newlines are converted to spaces.
+Use short, factual sentences and put distinct points on separate lines. Native
+help is capped at 255 bytes including tokens: D-pad and trigger steps, calculated
+values and required restart notes are reserved before the description. A blank
+line separates controller prompts; do not repeat generated steps or restart notes.
 A registration replaces the previous definition for the same mod ID while preserving values that remain valid.
 If a generic `config_<filename>` page (`sync = true`) matches a cooperating mod ID after
 ignoring case and punctuation, the cooperating registration takes precedence
@@ -197,7 +203,8 @@ automatically from the original INI/TOML layout.
 that the mod rereads, `menu` for VISE Menu controls, `reload` when the mod documents
 a reload rather than a restart, or `unknown` when live
 behavior is unverified. `setting.menu_row` names a VISE Menu row for a direct
-toggle route; it is separate from the setting ID.
+toggle route; it is separate from the setting ID. Native help only announces
+when a restart is required, not live, manual-reload, or unverified behavior.
 
 Use `visible_if` to show a setting only when another setting in the same mod
 matches a condition:

@@ -218,14 +218,22 @@ void modifiers() {
         modifier_page.receive(body), "modifier fixture did not register");
     std::string note;
     expect(modifier_page.sync(note) == VISE_OK && next == 4 && steps[1] == 0.05f && steps[2] == 0.01f, "modifier fixture rows were not built");
+    expect(helps[1].find("~INPUT_FRONTEND_LEFT~ -0.05 | ~INPUT_FRONTEND_RIGHT~ +0.05.") != std::string::npos &&
+           helps[2].find("~INPUT_FRONTEND_LEFT~ -0.01 | ~INPUT_FRONTEND_RIGHT~ +0.01.") != std::string::npos &&
+           helps[2].find("Fine adjustment:") == std::string::npos, "regular and fine row D-pad steps were missing or duplicated");
     expect(!modifier_page.controller_open(), "controller polling treated the page-open grace period as an open page");
     open = 1;
     expect(modifier_page.controller_open(), "controller polling did not detect a strictly open settings page");
     open = 0;
     modifier_page.modifier(true, 1);
-    expect(steps[1] == 0.01f, "Shift did not apply the fine step to the focused coarse row");
+    expect(steps[1] == 0.01f &&
+           helps[1].find("~INPUT_FRONTEND_LEFT~ -0.01 | ~INPUT_FRONTEND_RIGHT~ +0.01.") != std::string::npos &&
+           helps[1].find("~INPUT_FRONTEND_LT~ -0.2 | ~INPUT_FRONTEND_RT~ +0.2.") != std::string::npos,
+           "Shift did not apply or show the fine D-pad step without changing the trigger step");
     modifier_page.modifier(false);
-    expect(steps[1] == 0.05f, "releasing Shift did not restore the coarse step");
+    expect(steps[1] == 0.05f &&
+           helps[1].find("~INPUT_FRONTEND_LEFT~ -0.05 | ~INPUT_FRONTEND_RIGHT~ +0.05.") != std::string::npos,
+           "releasing Shift did not restore the regular D-pad step");
     modifier_page.modifier(true, 2);
     expect(steps[2] == 0.01f, "the fine sibling was changed by Shift");
     on_key(nullptr, VK_SHIFT, 1, 0);
@@ -259,11 +267,21 @@ void modifiers() {
            "coarse decreases left floating-point residue at the slider minimum");
 
     next = 0; steps.clear(); values.clear(); helps.clear(); help_calls.clear(); focused = 1;
-    expect(universal::page::format_help("One. Two; three. e.g. Next") == "One.~n~Two;~n~three. e.g. Next" &&
+    expect(universal::page::format_help("One. Two; three. e.g. Next") == "One.~n~Two~n~three. e.g. Next" &&
            universal::page::format_help("Already~n~split. Next") == "Already~n~split.~n~Next",
            "general help formatting did not preserve tokens and split sentences safely");
     expect(universal::page::bounded_help("hello ~INPUT_FRONTEND_RT~ world", 20).find("~INPUT_") == std::string::npos,
            "help truncation split a native button token");
+    expect(universal::page::join_help("One.~n~", "Two.", true) == "One.~n~~n~Two." &&
+           universal::page::join_help("One.~n~~n~", "Two.", true) == "One.~n~~n~Two." &&
+           universal::page::prompt_amount(0.0000001) == "1e-07" &&
+           universal::page::prompt_amount(1e20) == "1e+20",
+           "help separators or compact step amounts were not preserved");
+    const auto help_manifest = universal::ini::parse_manifest("[mod]\nid=help\n[switch]\nkey=x\nhelp=0 is off; 1 is on. ; note\n")[0];
+    expect(help_manifest.switches[0].help == "0 is off; 1 is on." &&
+           universal::ini::lines("x=1; comment")[0].value == "1" &&
+           universal::ini::lines("x=1; comment")[0].comment == "comment",
+           "manifest help lost a literal semicolon or config comments were parsed as help");
     universal::page::Page prompts_page;
     prompts_page.connect(api);
     body = {};
@@ -274,20 +292,41 @@ void modifiers() {
         prompts_page.receive(body) && prompts_page.sync(note) == VISE_OK,
         "controller prompt fixture did not register");
     expect(kinds[1] == VISE_SETTINGS_ROW_INT &&
-           helps[1] == "Description~n~~n~~INPUT_FRONTEND_LT~ -10 | ~INPUT_FRONTEND_RT~ +10.",
-           "the native row did not show only the trigger prompts");
+           helps[1] == "Description~n~~n~~INPUT_FRONTEND_LEFT~ -1 | ~INPUT_FRONTEND_RIGHT~ +1.~n~~INPUT_FRONTEND_LT~ -10 | ~INPUT_FRONTEND_RT~ +10.",
+           "the native row did not show D-pad before trigger prompts");
     expect(steps[1] == 1 && values[1] == 13, "generic integer sliders did not preserve their value");
-    expect(helps[2].find("~INPUT_FRONTEND_LT~ -20 | ~INPUT_FRONTEND_RT~ +20") == 0 &&
+    expect(helps[2].find("~INPUT_FRONTEND_LEFT~ -5 | ~INPUT_FRONTEND_RIGHT~ +5.") == 0 &&
+           helps[2].find("~INPUT_FRONTEND_LT~ -20 | ~INPUT_FRONTEND_RT~ +20") != std::string::npos &&
+           helps[2].find("~INPUT_FRONTEND_LEFT~") < helps[2].find("~INPUT_FRONTEND_LT~") &&
            helps[3].find("~INPUT_FRONTEND_LT~") != std::string::npos &&
-           helps[4] == "Switch description",
-           "trigger prompts appeared on the wrong rows");
+           helps[3].find("~INPUT_FRONTEND_LEFT~ -1 | ~INPUT_FRONTEND_RIGHT~ +1.") != std::string::npos &&
+           helps[4] == "Switch description" && helps[4].find("~INPUT_FRONTEND_LEFT~") == std::string::npos,
+           "controller prompts appeared on the wrong rows or in the wrong order");
     prompts_page.enable_controller_coarse(false);
     Sleep(75); prompts_page.poll();
-    expect(helps[1] == "Description", "disabling coarse adjustment left trigger prompts behind");
+    expect(helps[1] == "Description~n~~n~~INPUT_FRONTEND_LEFT~ -1 | ~INPUT_FRONTEND_RIGHT~ +1." &&
+           helps[1].find("~INPUT_FRONTEND_LT~") == std::string::npos,
+           "disabling coarse adjustment removed D-pad prompts or left trigger prompts behind");
     prompts_page.enable_controller_coarse(true);
     Sleep(75); prompts_page.poll();
-    expect(helps[1].find("~INPUT_FRONTEND_LT~") != std::string::npos,
-           "re-enabling coarse adjustment did not restore the trigger prompts");
+    expect(helps[1].find("~INPUT_FRONTEND_LT~") != std::string::npos &&
+           helps[1].find("~INPUT_FRONTEND_LEFT~") < helps[1].find("~INPUT_FRONTEND_LT~"),
+           "re-enabling coarse adjustment did not restore the ordered trigger prompts");
+
+    for (const auto& live : {"watch", "menu", "reload", "unknown"}) {
+        for (const bool restart : {false, true}) {
+            universal::page::Page live_page;
+            live_page.connect(api);
+            body = {};
+            const auto fixture = std::string("{\"id\":\"live\",\"name\":\"Live\",\"live\":\"") + live +
+                "\",\"restart\":" + (restart ? "true" : "false") +
+                ",\"index\":1,\"total\":1,\"rows\":[{\"id\":\"on\",\"label\":\"On\",\"help\":\"Description\",\"type\":\"boolean\",\"value\":true,\"default\":false}]}";
+            expect(universal::json::Reader(fixture).read(body) && live_page.receive(body) && live_page.sync(note) == VISE_OK,
+                   "live metadata fixture did not register");
+            expect(helps[next] == (restart ? "Description~n~Restart the game to apply." : "Description"),
+                   "native help announced a live path or hid a required restart");
+        }
+    }
 
     next = 0; steps.clear(); values.clear(); helps.clear(); help_calls.clear(); changed.clear(); focused = 1;
     universal::page::Page panda_page;
@@ -299,8 +338,14 @@ void modifiers() {
         panda_page.receive(body) && panda_page.sync(note) == VISE_OK, "PandaMart step fixture did not register");
     expect(helps[1].size() <= universal::page::max_help_bytes && helps[1].find("...") != std::string::npos &&
            helps[1].find("Current: $45,000.") != std::string::npos &&
+           helps[1].find("Slider units: $1,000.") != std::string::npos &&
+           helps[1].find("~INPUT_FRONTEND_LEFT~ -5 | ~INPUT_FRONTEND_RIGHT~ +5.") != std::string::npos &&
            helps[1].find("~INPUT_FRONTEND_LT~ -500 | ~INPUT_FRONTEND_RT~ +500.") != std::string::npos,
-           "long help clipped a complete +500 trigger amount or the calculated current value");
+           "long help clipped D-pad steps, a complete +500 trigger amount, or calculated details");
+    expect(helps[1].find("~INPUT_FRONTEND_LEFT~") < helps[1].find("~INPUT_FRONTEND_LT~") &&
+           helps[1].find("~n~~n~~INPUT_FRONTEND_LEFT~") != std::string::npos &&
+           helps[1].find("...") < helps[1].find("Current:"),
+           "long help did not prioritize and separate controller prompts from the description");
     const auto panda_change = panda_page.controller(0, 1, 1000);
     expect(panda_change && panda_change->value == "545000" && helps[1].empty(),
            "changing a focused scaled slider did not clear and refresh its calculated current help");
@@ -309,6 +354,20 @@ void modifiers() {
            helps[1].find("~INPUT_FRONTEND_RT~ +500.") != std::string::npos &&
            helps[1].size() <= universal::page::max_help_bytes,
            "live calculated help lost its current amount or clipped the trigger after a change");
+    next = 0; steps.clear(); values.clear(); helps.clear(); help_calls.clear(); changed.clear(); focused = 1;
+    universal::page::Page budget_page;
+    budget_page.connect(api);
+    body = {};
+    expect(universal::json::Reader("{\"id\":\"budget\",\"name\":\"Budget\",\"restart\":true,\"index\":1,\"total\":1,\"rows\":["
+        "{\"id\":\"large\",\"label\":\"Large\",\"help\":\"" + std::string(240, 'x') + "\",\"type\":\"integer\","
+        "\"value\":1e20,\"default\":1e20,\"min\":0,\"max\":1e21,\"step\":1e20,\"coarse_step\":1e20},"
+        "{\"id\":\"@menu_event\",\"label\":\"Open Mod Menu\",\"help\":\"" + std::string(240, 'x') + "\",\"type\":\"action\"}]}").read(body) &&
+        budget_page.receive(body) && budget_page.sync(note) == VISE_OK, "extreme controller help fixture did not register");
+    expect(helps[1].size() <= universal::page::max_help_bytes && helps[1].find("Restart the game to apply.") != std::string::npos &&
+           helps[1].find("~INPUT_FRONTEND_LEFT~ -1e+20 | ~INPUT_FRONTEND_RIGHT~ +1e+20.") != std::string::npos &&
+           helps[1].find("~INPUT_FRONTEND_LT~ -1e+20 | ~INPUT_FRONTEND_RT~ +1e+20.") != std::string::npos &&
+           helps[2].size() <= universal::page::max_help_bytes && helps[2] == std::string(240, 'x'),
+           "large steps clipped controller prompts or action help got slider prompts");
     next = 0; steps.clear(); values.clear(); helps.clear(); help_calls.clear(); changed.clear(); focused = 1;
     universal::page::Page scaled_page;
     scaled_page.connect(api);
@@ -525,6 +584,59 @@ int main() {
            setting("vise-tweaks", "startup_skip").preset == "1" &&
            builtins.at("vise-tweaks").restart,
            "Better Exhaust Flames or ViseTweaks controls were lost");
+    expect(setting("steam-controller-plus", "CrashBoost").help.find("~n~Never weakens native rumble.") != std::string::npos &&
+           setting("steam-controller-plus", "R4").help.find("live") == std::string::npos &&
+           setting("gps_arrows", "KeepDistance").help.find("~n~An empty original value") != std::string::npos &&
+           setting("x3_gps", "minimap_zoom").help.find("~n~Higher: closer. Lower: more of the map.") != std::string::npos &&
+           setting("native_quit", "language").help.empty() &&
+           setting("gta6_custom_radio", "show_custom").help.find("Multiple stations") != std::string::npos &&
+           setting("lively-npcs", "frames").help.find("90%") != std::string::npos &&
+           setting("vise-gunstats", "loss_per_m").help.find("~n~Only increases remaining damage") != std::string::npos,
+           "reviewed help lost verified details, native line breaks, or a removed live note");
+    expect(builtins.at("honest-races").restart && setting("honest-races", "max_speed").min == 0.3 &&
+           setting("honest-races", "max_speed").max == 2 && setting("honest-races", "game_speed_changes").preset == "0" &&
+           builtins.at("x3_inferno").live == "watch" && builtins.at("x3_inferno").create &&
+           setting("x3_inferno", "duration").max == 600 &&
+           setting("x3_inferno", "smoke_time").max == 1000 &&
+           builtins.at("immersive_clothing").live == "watch" && builtins.at("immersive_clothing").create &&
+           setting("immersive_clothing", "threads").restart &&
+           setting("immersive_clothing", "iterations").max == 30 && setting("immersive_clothing", "budget").min == 0.05,
+           "Reddit-list mod settings or their verified limits were lost");
+    expect(builtins.at("vise-caliber").restart && setting("vise-caliber", "strength").max == 1 &&
+           builtins.at("vise-gunstats").restart && setting("vise-gunstats", "Deever Tech DSG").min == 2 &&
+           setting("vise-gunstats", "Deever Tech DSG").if_present &&
+           setting("vise-lethal", "your_bullets").min == 0.1 &&
+           setting("vise-lethal", "enemy_bullets").max == 1000 &&
+           builtins.at("vise-vests").restart && setting("vise-vests", "strength").max == 2 &&
+           builtins.at("vise-wounds").restart && setting("vise-wounds", "retreat").preset == "0.65",
+           "Realistic Guns adapters lost their settings or valid ranges");
+    expect(ini::shown(setting("side_mission_markers", "side_style"), "0x1234") == "0x1234" &&
+           ini::shown(setting("side_mission_markers", "side_style"), "safehouse") == "Safehouse" &&
+           builtins.at("side_mission_markers").create && builtins.at("under_cover_carry").create &&
+           builtins.at("under_cover_carry").restart && ini::shown(setting("under_cover_carry", "GunLimit"), "list") == "Selected categories" &&
+           setting("special-weapons-buyable", "carry").max == 10,
+           "Reddit-list choices or special weapon limits were lost");
+    const auto& special = builtins.at("special-weapons-buyable");
+    const auto special_rows = ini::rows(special, "[coil_shocker]\nenabled=0\nprice=450\n[flare_gun]\nenabled=1\n"
+        "[max_ammo]\nenabled=1\n[rubber_pistol_ammo]\nenabled=0\n");
+    expect(special.restart && !special.discover && special_rows.size() == 14 &&
+           std::any_of(special_rows.begin(), special_rows.end(), [](const auto& row) {
+               return row.item->section == "coil_shocker" && row.item->key == "enabled" && row.value == "false";
+           }) &&
+           std::any_of(special_rows.begin(), special_rows.end(), [](const auto& row) {
+               return row.item->section == "max_ammo" && row.item->key == "enabled" && row.value == "true";
+           }), "Special Weapons Buyable repeated sections or optional ammo were not read");
+    const auto& gunstats = builtins.at("vise-gunstats");
+    const auto gunstats_rows = ini::rows(gunstats, "enabled=1\n[spread]\nDuke 556=stock\n[aim_error]\nDuke 556=0.03\n"
+        "[burst]\nDeever Tech DSG=2\n[pellet_spread]\nFortune & Son Moreland 850=0.0175\n");
+    expect(gunstats_rows.size() == 5 && std::none_of(gunstats_rows.begin(), gunstats_rows.end(), [](const auto& row) {
+               return row.item->section == "spread" && row.item->key == "Duke 556";
+           }), "Gun Stats exposed or overwrote a stock sentinel");
+    const auto& wounds = builtins.at("vise-wounds");
+    const auto wounds_rows = ini::rows(wounds, "local SETTINGS = {\n  enabled = false,\n  retreat = 0.25,\n}\n");
+    expect(wounds_rows.size() == 2 && std::any_of(wounds_rows.begin(), wounds_rows.end(), [](const auto& row) {
+               return row.item->key == "retreat" && row.value == "0.25";
+           }), "Realistic Wounds did not read its original Luau settings");
     const auto& steam = builtins.at("steam-controller-plus");
     expect(steam.name == "SteamControllerPlus" && steam.live == "watch" && steam.create && !steam.discover &&
            steam.switches.size() == 8 && setting("steam-controller-plus", "GeneralGain").max == 300 &&
@@ -602,9 +714,51 @@ int main() {
            setting("that_rv_life", "ball_walk_dribble").preset == "1",
            "PandaMart or That RV Life defaults were lost");
     expect(!builtins.at("panda_mart").discover, "PandaMart's large catalog must not crowd out its explicit settings");
+    const auto& panda = builtins.at("panda_mart");
+    expect(panda.intended_version == "9.0.2" && panda.live == "watch" && !panda.restart &&
+           !setting("panda_mart", "unsold_vehicle").restart.value_or(panda.restart) &&
+           setting("panda_mart", "homes").restart == true && setting("panda_mart", "homes").if_present &&
+           setting("panda_mart", "arms_dealer").restart == true && setting("panda_mart", "arms_dealer").if_present &&
+           setting("panda_mart", "empire").help.find("owned business") != std::string::npos &&
+           setting("panda_mart", "furniture").help.find("Requires homes") != std::string::npos,
+           "PandaMart 9 feature restart behavior or dependencies were lost");
+    size_t panda_features = 0;
+    for (const auto& item : panda.switches) if (item.section == "features") {
+        ++panda_features;
+        expect(item.kind == ini::Kind::toggle && item.restart == true && item.if_present && item.preset == "1",
+               "a PandaMart feature was not a restart-only, backward-compatible switch");
+    }
+    expect(panda_features == 13 && setting("panda_mart", "sleep_hours").min == 1 &&
+           setting("panda_mart", "sleep_hours").max == 23 && setting("panda_mart", "meal_minutes").max == 240 &&
+           setting("panda_mart", "workout_stamina_gain").max == 20 &&
+           setting("panda_mart", "workout_stamina_gain").format.empty() &&
+           setting("panda_mart", "drawn_home_light_marble").max == 1000 &&
+           setting("panda_mart", "drawn_home_light_marble").format.empty() &&
+           setting("panda_mart", "night_safe_wait_days").min_from == "businesses.takings_wait_days" &&
+           setting("panda_mart", "cruise_ship").preset == "15000000" &&
+           setting("panda_mart", "cruise_ship").format == "dollars",
+           "PandaMart 9 home, business or cruise settings lost their types or limits");
     const auto panda_rows = ini::rows(builtins.at("panda_mart"), "[vehicles]\nunsold_vehicle=5400\n");
-    expect(!panda_rows.empty() && panda_rows[0].item->key == "unsold_vehicle",
+    expect(!panda_rows.empty() && panda_rows[0].item->key == "unsold_vehicle" &&
+           std::none_of(panda_rows.begin(), panda_rows.end(), [](const auto& row) {
+               return row.item->section == "features" || row.item->section == "home_life";
+           }),
            "PandaMart's explicit settings were hidden when supplemental discovery was disabled");
+    const auto panda_nine = ini::rows(panda, "[features]\nhomes=0\nempire=1\nfurniture=0\n"
+        "[home_life]\nsleep_hours=12\nmeal_minutes=30\nworkout_stamina_gain=3\n"
+        "[homes]\ndrawn_home_light_marble=15\n[ business_upgrades ]\nnight_safe_wait_days=6\n"
+        "[businesses]\ntakings_wait_days=5\n");
+    const auto panda_row = [&](const std::string& section, const std::string& key) -> const ini::Row* {
+        for (const auto& row : panda_nine) if (row.item->section == section && row.item->key == key) return &row;
+        return nullptr;
+    };
+    expect(panda_row("features", "homes") && panda_row("features", "homes")->value == "false" &&
+           panda_row("features", "empire") && panda_row("features", "empire")->value == "true" &&
+           panda_row("home_life", "sleep_hours") && panda_row("home_life", "sleep_hours")->value == "12" &&
+           panda_row("home_life", "workout_stamina_gain") && panda_row("home_life", "workout_stamina_gain")->value == "3" &&
+           panda_row("homes", "drawn_home_light_marble") && panda_row("homes", "drawn_home_light_marble")->value == "15" &&
+           panda_row("business_upgrades", "night_safe_wait_days") && panda_row("business_upgrades", "night_safe_wait_days")->min == 5,
+           "PandaMart 9 staged-style config values or dependent retention were not read");
     expect(builtins.at("adrenaline_plus").restart && setting("adrenaline_plus", "MaxShots").min == 3 &&
            setting("adrenaline_plus", "MaxShots").max == 99 && setting("adrenaline_plus", "MaxShots").preset == "20" &&
            builtins.at("trunk_plus").restart && setting("trunk_plus", "AmmoPacks").min == 3 &&
@@ -867,6 +1021,35 @@ int main() {
            "a number outside its range was written, or a word was replaced by a number");
     expect(ini::read(folder / "typed.ini", typed_text) && typed_text == "margin=1.05 ; x\ncap=own\nfov = default\n", "numbers or choices were written in the wrong notation");
     expect(ini::rows(typed, typed_text).size() == 2, "a value the menu cannot show was shown");
+    std::filesystem::create_directories(folder / "plugins" / "ogc-cloth");
+    std::filesystem::create_directories(folder / "mods" / "UnderCoverCarry");
+    std::filesystem::create_directories(folder / "scripts");
+    put(folder / "plugins" / "ogc-cloth.asi", "");
+    put(folder / "plugins" / "ogc-cloth" / "ogc-cloth.ini", "enabled = 1 ; keep\nbudget=0.3\n");
+    put(folder / "mods" / "UnderCoverCarry.asi", "");
+    put(folder / "mods" / "UnderCoverCarry" / "UnderCoverCarry.ini", "[Rules]\nGunLimit = size ; keep\n");
+    put(folder / "mods" / "x3Inferno.dll", "");
+    put(folder / "mods" / "SideMissionMarkers.asi", "");
+    put(folder / "scripts" / "realistic_vests.luau", "local SETTINGS = {\n enabled = true, -- keep\n}\n");
+    const auto cloth_path = ini::locate(builtins.at("immersive_clothing"), folder);
+    const auto carry_path = ini::locate(builtins.at("under_cover_carry"), folder);
+    const auto vests_path = ini::locate(builtins.at("vise-vests"), folder);
+    const auto inferno_path = ini::locate(builtins.at("x3_inferno"), folder);
+    const auto side_path = ini::locate(builtins.at("side_mission_markers"), folder);
+    expect(cloth_path && *cloth_path == folder / "plugins" / "ogc-cloth" / "ogc-cloth.ini" &&
+           carry_path && *carry_path == folder / "mods" / "UnderCoverCarry" / "UnderCoverCarry.ini" &&
+           vests_path && *vests_path == folder / "scripts" / "realistic_vests.luau" &&
+           inferno_path && *inferno_path == folder / "mods" / "x3inferno.ini" && !ini::file_exists(*inferno_path) &&
+           side_path && *side_path == folder / "mods" / "SideMissionMarkers.ini" && !ini::file_exists(*side_path),
+           "Reddit-list adapters did not locate their documented nested paths");
+    expect(ini::write(*cloth_path, setting("immersive_clothing", "budget"), "0.5") &&
+           ini::write(*carry_path, setting("under_cover_carry", "GunLimit"), "Any long gun") &&
+           ini::write(*vests_path, setting("vise-vests", "enabled"), "false"), "Reddit-list configs were not editable");
+    std::string cloth_text, carry_text, vests_text;
+    expect(ini::read(*cloth_path, cloth_text) && cloth_text == "enabled = 1 ; keep\nbudget=0.50\n" &&
+           ini::read(*carry_path, carry_text) && carry_text == "[Rules]\nGunLimit = none ; keep\n" &&
+           ini::read(*vests_path, vests_text) && vests_text.find("enabled = false, -- keep") != std::string::npos,
+           "Reddit-list edits changed comments or unrelated settings");
     auto invalid = ini::parse_manifest("[mod]\nid=invalid\n[switch]\nkey=x\ntype=list\noption_range=1|2|0\n")[0];
     expect(invalid.switches[0].invalid && ini::rows(invalid, "x=1\n").empty(), "an invalid choice range was published");
     const auto& fee = setting("vice_garage_boats", "registering");
@@ -1255,10 +1438,21 @@ int main() {
     register_page("sample", "Sample");
     mock.existing.insert("Already Here Settings");
     register_page("already", "Already Here");
+    mock.existing.insert("Exact");
+    register_page("exact", "Exact");
     refresh_entries();
     expect(mock.entries.size() == 2 && entries.contains("universal_settings") && entries.contains("sample") &&
-           !entries.contains("already") && !entry_failures.contains("universal_settings"),
+           !entries.contains("already") && !entries.contains("exact") && !entry_failures.contains("universal_settings") &&
+           mock.entries.at(entries.at("universal_settings").handle.id).first == "Universal Settings" &&
+           mock.entries.at(entries.at("sample").handle.id).first == "Sample [US]",
            "the backup page was registered or individual entries were not preserved");
+    expect(entry_label("sample", "Sample") == "Sample [US]" && entry_label("sample", "Sample [US]") == "Sample [US]" &&
+           entry_label("universal_settings", "Universal Settings") == "Universal Settings" &&
+           entry_label("sample", std::string(255, 'x')).size() == 255 &&
+           entry_label("sample", std::string(255, 'x')).ends_with(" [US]") &&
+           entry_label("sample", std::string(249, 'x') + "\xC3\xA9").size() == 254 &&
+           entry_label("sample", std::string(249, 'x') + "\xC3\xA9").ends_with(" [US]"),
+           "entry markers were duplicated, truncated, or split a UTF-8 name");
     for (const auto& [id, entry] : mock.entries)
         expect(entry.first != "Mod Settings" && entry.second == VISE_PAUSE_ENTRY_FLAG_NONE, "an entry is the backup page or not bundled in VISE Plugins");
     page.forget("sample");
@@ -1275,7 +1469,9 @@ int main() {
     expect(!entries.contains("gta6_custom_radio"), "a mod's known root pause entry was duplicated");
     mock.existing.erase("Custom Radio Settings");
     refresh_entries();
-    expect(entries.contains("gta6_custom_radio"), "a missing alias did not fall back to the mod's own entry");
+    expect(entries.contains("gta6_custom_radio") &&
+           mock.entries.at(entries.at("gta6_custom_radio").handle.id).first == "GTA6 Custom Radio [US]",
+           "a missing alias did not fall back to the marked Universal Settings entry");
     mock.existing.insert("Custom Radio Settings");
     refresh_entries();
     expect(!entries.contains("gta6_custom_radio"), "an alias registered later did not remove the duplicate");

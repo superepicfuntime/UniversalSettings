@@ -830,9 +830,10 @@ int main(int argc, char** argv) {
     expect(panda_price.has_value(), "PandaMart's price is missing");
     const auto panda_help = words(game().settings_page_rows[panda_price->slot].help_hash);
     expect(panda_help.find("~INPUT_FRONTEND_Y~") == std::string::npos &&
-           panda_help.find("~n~~n~~INPUT_FRONTEND_LT~") != std::string::npos &&
+           panda_help.find("~n~~n~~INPUT_FRONTEND_LEFT~ -5 | ~INPUT_FRONTEND_RIGHT~ +5.") != std::string::npos &&
+           panda_help.find("~n~~INPUT_FRONTEND_LT~") != std::string::npos &&
            panda_help.find("~INPUT_FRONTEND_RT~") != std::string::npos && panda_help.find('\n') == std::string::npos,
-           "PandaMart did not show only the trigger icons in native bottom help");
+           "PandaMart did not show D-pad then trigger icons in native bottom help");
     click(*panda_price, 50);
     expect(until([&] { return slurp(root / "plugins/pandamart.ini").find("leonida_keys_trailer = 50000") != std::string::npos; }),
            "PandaMart did not preserve its normal $5,000 stock movement");

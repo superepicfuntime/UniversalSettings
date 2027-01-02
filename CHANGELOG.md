@@ -1,8 +1,29 @@
 # Changelog
 
-The current [manifest](vmod.json) version is `1.1.0`. Publication status for
+The current [manifest](vmod.json) version is `1.2.0`. Publication status for
 the earlier `0.0.7` and historical `0.0.4` versions is unverified.
 See [TODO.md](TODO.md) for open work.
+
+## 1.2.0 - 2027-01-02
+
+- Add explicit adapters for Honest Races, x3Inferno, Immersive Clothing,
+  Special Weapons Buyable, Under Cover Carry, Side Mission Markers, and the
+  VISE Realistic Guns Caliber, Gun Stats, Lethal, Armor Pierce/Realistic Vests
+  and Headshot Lethal/Realistic Wounds components.
+- Show D-pad Left/Right steps on native numeric sliders immediately before the
+  L2/R2 coarse prompt, including the temporary Shift fine step. Keep complete
+  controller prompts, calculated values and restart notes within VISE's 255-byte
+  help limit; shorten descriptions as needed.
+- Mark settings entries added for other mods with `[US]` (Universal Settings);
+  keep mod-owned entries and native page titles unchanged.
+- Remove native help notes for live, manual-reload and unverified behavior;
+  only a required restart is announced.
+- Review built-in help for clarity and use native line breaks between distinct
+  points without dropping verified settings details. Preserve literal
+  semicolons in adapter help and display them as line breaks.
+- Update PandaMart to 9.0.2: expose restart-only feature switches, live
+  home-life and business-retention settings, and selected new prices. Keep the
+  large catalogs out of automatic discovery.
 
 ## 1.1.0 - 2027-01-02
 

@@ -114,8 +114,8 @@ inline std::string lower(std::string value) {
 
 inline std::string bounded_text(std::string text, size_t limit) {
     if (text.size() <= limit) return text;
+    while (limit && (static_cast<unsigned char>(text[limit]) & 0xC0) == 0x80) --limit;
     text.resize(limit);
-    while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
     return text;
 }
 
@@ -498,7 +498,7 @@ inline std::string config_key(const std::string& raw) {
     return out;
 }
 
-inline std::vector<Line> lines(const std::string& text) {
+inline std::vector<Line> lines(const std::string& text, bool manifest = false) {
     std::vector<Line> out;
     std::string section, heading, category_id, preceding;
     std::map<std::string, size_t> occurrences;
@@ -537,8 +537,12 @@ inline std::vector<Line> lines(const std::string& text) {
                         else if (c == '\\') escaped = true;
                         else if (c == quote) quote = 0;
                     } else if ((c == '"' || c == '\'') && to == from) quote = c;
-                    else if (c == ';' || (c == '#' && (to == from || std::isspace(static_cast<unsigned char>(body[to - 1])) ||
-                        std::isdigit(static_cast<unsigned char>(body[to - 1])) || word(trim(body.substr(from, to - from)))))) break;
+                    else if (c == ';') {
+                        if (manifest && lower(section) == "switch" && lower(line.key) == "help" && to > from &&
+                            !std::isspace(static_cast<unsigned char>(body[to - 1]))) continue;
+                        break;
+                    } else if (c == '#' && (to == from || std::isspace(static_cast<unsigned char>(body[to - 1])) ||
+                        std::isdigit(static_cast<unsigned char>(body[to - 1])) || word(trim(body.substr(from, to - from))))) break;
                 }
                 if (from == std::string::npos || from > to) from = to;
                 if (to < body.size() && (body[to] == ';' || body[to] == '#')) line.comment = trim(body.substr(to + 1));
@@ -1008,7 +1012,7 @@ inline std::string slug(const std::string& value) {
 
 inline std::vector<Mod> parse_manifest(const std::string& text) {
     std::vector<Mod> mods;
-    for (const auto& line : lines(text)) {
+    for (const auto& line : lines(text, true)) {
         if (line.header) {
             if (line.section == "mod") mods.push_back({});
             else if (line.section == "switch" && !mods.empty()) mods.back().switches.push_back({});

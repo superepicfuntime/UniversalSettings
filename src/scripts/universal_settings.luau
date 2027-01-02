@@ -93,9 +93,9 @@ local builtinOk, builtinError = registry:register({ id = BUILTIN_ID, name = "Uni
     { id = DISCOVERY_ID, label = "Discover VISE Menu switches", type = "boolean", default = true },
     { id = DISCOVERY_MODE_ID, label = "Automatic config discovery", type = "enum", default = "default",
         options = { "safe", "default", "aggressive" },
-        description = "Safe: boolean words only. Default: documented numeric switches too. Aggressive: infer boolean keys and documented numeric ranges." },
+        description = "Safe: boolean words only.~n~Default: also documented 1/0 switches.~n~Aggressive: also boolean-looking keys and documented numeric ranges." },
     { id = CONTROLLER_ID, label = "Controller L2/R2 coarse adjustment", type = "boolean", default = true,
-        description = "L2 decreases and R2 increases a focused slider by its coarse step. Hold to repeat." },
+        description = "L2 decreases and R2 increases a focused slider by its coarse step. Hold to repeat.~n~D-pad Left/Right use the regular step." },
 })
 if not builtinOk then
     vise.log("universal_settings: could not register native discovery switch: " .. tostring(builtinError))

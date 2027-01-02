@@ -92,8 +92,9 @@ removes inferred settings that no longer qualify.
    `mods/vicehook/MyMod.asi` and `mods/vicehook/MyMod.ini`.
 3. Read a copy of the original config and its comments. Record the exact section
    and key names, supported values, defaults, and any documented range or reload
-   behavior. Do not guess a slider range or claim a mod rereads its file live
-   without evidence.
+   behavior. Verify ambiguous behavior against the author's documentation or
+   source, not config comments alone. Do not guess a slider range or claim a
+   mod rereads its file live without evidence.
 4. Check whether an adapter already exists in `src/adapters` for the same mod.
    Update it rather than adding a duplicate. If the mod already provides its own
    VISE Plugins entry, Universal Settings preserves exact `Name` and `Name Settings`
@@ -172,8 +173,8 @@ default=1.00
 | `order=adapter` | Keep adapter order instead of sorting by the original config's physical order. Use when matching a mod's native menu. |
 | `tabs=categories` | Put explicit setting categories on separate native tabs when they fit within VISE's eight-tab limit; otherwise normal packing applies. |
 | `live=watch` | Only when documented or verified that the original mod rereads config changes while running. |
-| `live=reload` | The mod documents a manual reload instead of a restart; the current UI hint specifically says `Insert` (ViceHook). Use only when that hint is accurate. |
-| `live=unknown` | Optional explicit signal that live behavior is unverified. Omit `live` and `restart` when uncertain; do not claim a live effect. |
+| `live=reload` | The mod documents a manual reload instead of a restart. Native help does not announce it; document a specific key only when verified. |
+| `live=unknown` | Optional explicit signal that live behavior is unverified. It is not announced in native help. Omit `live` and `restart` when uncertain; do not claim a live effect. |
 | `dollar_cap` | Optional documented minimum ceiling for `format=dollars` settings in this mod. The global `max_dollars` can raise it but not lower it; current and default prices above it remain visible. Does not affect plain numeric settings. |
 | `menu_page=ext_example` | Optional VISE Menu extension page ID to suppress a duplicate switch from VISE Menu discovery. Repeat for multiple IDs. This is not a VISE Plugins entry label. |
 | `menu_event=example:open_menu` | Optional event for **Open Mod Menu** in the native page. Emits `{ protocol = 1, mod_id = "<id>" }`; use a documented event and the same reserved-prefix rules as `reload_event`. |
@@ -215,12 +216,22 @@ default=1.00
 | `binding=1` | Mark an explicit list as a binding, e.g. a custom button combination. If its key is missing, the native choice shows **Missing (restore default)** separately from the default; Restore Default/All writes only that key. `if_present=1` still hides missing keys. Put `binding=0` after `options=keys`/`buttons` to opt out when no explicit unset/block fields are set. |
 | `binding_unset=raw` / `binding_block=raw` | Optional documented raw config tokens for unbinding or blocking a managed binding. Adds **Unbound** / **Blocked** when that raw value is not already listed; an existing option keeps its label. An empty raw value is supported (e.g. `binding_unset=`). These only write the mod's own config; they do not intercept keys or change VISE Menu's bindings. |
 | `option_range=70\|120\|1` | Optional shorthand for consecutive numeric list values: minimum, maximum, and positive step. The raw and displayed values are the same. It can be combined with explicit `option` entries such as `option=default|Game default`. |
-| `help` | Optional explanation shown at the bottom of the screen. Keep it short and factual. `~n~` adds a native line break; Universal Settings also separates sentences and generated details. |
+| `help` | Optional explanation shown at the bottom of the screen. Keep it short and factual. `~n~` adds a native line break; Universal Settings also separates sentences and generated details. Use line breaks between distinct points, not within a single point. An unquoted semicolon touching the preceding word is literal; put a space before `;` to start a manifest comment. |
 
-L2/R2 show coarse adjustment in bottom help when enabled. VISE's stock footer
-cannot be customized. Scaled numeric settings also show their calculated current
-value; long descriptions are shortened to preserve it and the controller amounts
-within VISE's 255-byte help limit.
+Numeric sliders show D-pad Left/Right and their regular step in bottom help.
+L2/R2 show coarse adjustment immediately below when enabled; the D-pad remains
+shown when L2/R2 are disabled. Holding Shift on a focused slider temporarily
+changes the D-pad step to its fine step, where available. VISE's stock footer
+cannot be customized.
+
+VISE caps native help at 255 bytes, including `~n~` and button tokens. Reserve
+the full D-pad and trigger prompts first, then calculated current values, scale
+and required restart notes; use the remaining bytes for the description. Descriptions
+that do not fit are shortened without cutting button tokens. Use short, factual
+sentences, one point per line, and `~n~~n~` only when a blank line is useful.
+Universal Settings inserts a blank line before controller prompts. Avoid
+repeating generated step amounts or restart notes in adapter help. Semicolons
+between points become native line breaks rather than appearing at line ends.
 
 The parser supports INI/TOML-style `key=value` lines in explicit config paths
 (including `.txt` files that use this format), section headers, and
