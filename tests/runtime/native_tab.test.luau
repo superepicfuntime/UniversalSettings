@@ -12,6 +12,7 @@ local reloads: { any } = {}
 local scriptReloads = 0
 local hubValues: { [string]: any } = {}
 local hubChanges: { any } = {}
+local menuActions: { any } = {}
 
 vise.events.on("vise-mod-settings:offer", function(p)
     offers[p.id] = p
@@ -27,6 +28,7 @@ end)
 vise.events.on("universal_settings:vise_menu_set", function(p) table.insert(menuSets, p) end)
 vise.events.on("universal_settings:reload", function(p) table.insert(reloads, p) end)
 vise.events.on("sample:reload", function(p) table.insert(reloads, p) end)
+vise.events.on("sample:open_menu", function(p) table.insert(menuActions, p) end)
 vise.events.on("universal_settings:reload_scripts", function() scriptReloads += 1 end)
 vise.events.on("mod-settings:values", function(p) hubValues[p.mod] = p.values end)
 vise.events.on("mod-settings:changed", function(p) table.insert(hubChanges, p) end)
@@ -125,6 +127,61 @@ T.test("the script loads and answers the provider with its own switch", function
     vise.events.emit("universal_settings:config", { protocol = 1, discover_vise_menu = true, controller_fine = true })
     T.wait(100)
     T.equal(row("universal_settings", "controller_fine").on, true)
+end)
+
+T.test("automatic discovery tiers are exposed and synchronized in Universal Settings", function()
+    vise.events.emit("vise-mod-settings:ask", {})
+    T.wait(100)
+    local mode = nil
+    for _, setting in pages.universal_settings.rows do if setting.id == "discovery_mode" then mode = setting end end
+    T.truthy(mode)
+    T.equal(mode.value, 1)
+    T.equal(mode.options[1], "safe")
+    T.equal(mode.options[3], "aggressive")
+    vise.events.emit("universal_settings:config", { protocol = 1, discovery_mode = "aggressive" })
+    T.wait(100)
+    for _, setting in pages.universal_settings.rows do if setting.id == "discovery_mode" then mode = setting end end
+    T.equal(mode.value, 2)
+    vise.events.emit("universal_settings:config", { protocol = 1, discovery_mode = "default" })
+    T.wait(100)
+end)
+
+T.test("controller coarse adjustment is synchronized and the removed Y toggle is ignored", function()
+    vise.events.emit("vise-mod-settings:ask", {})
+    T.wait(100)
+    local setting = nil
+    for _, row in pages.universal_settings.rows do if row.id == "controller_fine" then setting = row end end
+    T.truthy(setting)
+    T.equal(setting.value, true)
+    vise.events.emit("universal_settings:config", { protocol = 1, controller_fine = false, controller_step_toggle = true })
+    T.wait(100)
+    for _, row in pages.universal_settings.rows do
+        T.equal(row.id ~= "controller_step_toggle", true)
+        if row.id == "controller_fine" then setting = row end
+    end
+    T.equal(setting.value, false)
+    vise.events.emit("universal_settings:config", { protocol = 1, controller_fine = true })
+    T.wait(100)
+end)
+
+T.test("menu_event is an action row and emits only the mod's own event", function()
+    vise.events.emit("universal_settings:register", {
+        protocol = 1, mod = { id = "menu_only", name = "Menu Only", menu_event = "sample:open_menu" }, settings = {},
+    })
+    T.wait(100)
+    T.equal(#pages.menu_only.rows, 1)
+    T.equal(pages.menu_only.rows[1].type, "action")
+    T.equal(pages.menu_only.rows[1].id, "@menu_event")
+    T.equal(offers.menu_only, nil)
+    local before, changed = #menuActions, #changes
+    vise.events.emit("universal_settings:page_set", { protocol = 1, mod_id = "menu_only", setting_id = "@menu_event" })
+    T.wait(100)
+    T.equal(#menuActions, before + 1)
+    T.equal(menuActions[#menuActions].mod_id, "menu_only")
+    T.equal(#changes, changed)
+    vise.events.emit("universal_settings:page_set", { protocol = 1, mod_id = "missing", setting_id = "@menu_event" })
+    T.wait(100)
+    T.equal(#menuActions, before + 1)
 end)
 
 T.test("cooperating scripts get a debounced reload event", function()
@@ -272,7 +329,7 @@ T.test("fine slider steps reach the native bridge without duplicating registry s
     T.equal(#pages.fine.rows, 1)
     T.equal(pages.fine.rows[1].step, 0.05)
     T.equal(pages.fine.rows[1].fine_step, 0.01)
-    T.equal(pages.fine.rows[1].coarse_step, 0.5)
+    T.equal(pages.fine.rows[1].coarse_step, 0.2)
     vise.events.emit("universal_settings:page_set", { protocol = 1, mod_id = "fine", setting_id = "amount", value = 0.01 })
     T.wait(100)
     T.equal(pages.fine.rows[1].value, 0.01)
@@ -290,7 +347,7 @@ end)
 T.test("categories become sections and visible_if hides switches", function()
     vise.events.emit("universal_settings:register", {
         protocol = 1,
-        mod = { id = "grouped", name = "Grouped" },
+        mod = { id = "grouped", name = "Grouped", category_tabs = true },
         settings = {
             { id = "master", label = "Master", type = "boolean", default = false, category = "Main" },
             { id = "extra", label = "Extra", type = "boolean", default = true, category = "More",
@@ -299,6 +356,7 @@ T.test("categories become sections and visible_if hides switches", function()
     })
     T.wait(100)
     T.equal(offers.grouped.title, "Grouped")
+    T.equal(pages.grouped.category_tabs, true)
     T.equal(#offers.grouped.rows, 1)
     vise.events.emit("vise-mod-settings:set", { id = "grouped", key = "master", on = true })
     T.wait(100)

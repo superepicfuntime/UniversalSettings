@@ -52,9 +52,12 @@ if (Test-Path -LiteralPath $resolvedOutput) {
     Remove-Item -LiteralPath $resolvedOutput -Recurse -Force
 }
 
+$pluginDir = Join-Path $resolvedOutput 'plugins'
+New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $projectRoot 'src\config\UniversalSettings.ini') -Destination $pluginDir
+
 if (-not $SkipNative) {
-    $nativeOutput = Join-Path $resolvedOutput 'plugins'
-    & (Join-Path $PSScriptRoot 'build-native.ps1') -ViseSdkPath $ViseSdkPath -OutputPath $nativeOutput -WorkPath (Join-Path $workRoot 'native') -Test:$TestNative -ViseSource $ViseSource -ViseBuild $ViseBuild -ViseLuauPlugin $ViseLuauPlugin -RunnerRoot $RunnerRoot
+    & (Join-Path $PSScriptRoot 'build-native.ps1') -ViseSdkPath $ViseSdkPath -OutputPath $pluginDir -WorkPath (Join-Path $workRoot 'native') -Test:$TestNative -ViseSource $ViseSource -ViseBuild $ViseBuild -ViseLuauPlugin $ViseLuauPlugin -RunnerRoot $RunnerRoot
 }
 if ($ViseBuild) {
     $runner = Join-Path $ViseBuild 'hosts\mod-test\Release\vise-mod-test.exe'
@@ -66,8 +69,11 @@ $scriptsOutput = Join-Path $resolvedOutput 'scripts'
 New-Item -ItemType Directory -Path $scriptsOutput -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'universal_settings.luau') -Destination $scriptsOutput
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'lib') -Destination $scriptsOutput -Recurse
+Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $resolvedOutput
 
 $requiredFiles = @(
+    (Join-Path $resolvedOutput 'LICENSE'),
+    (Join-Path $pluginDir 'UniversalSettings.ini'),
     (Join-Path $scriptsOutput 'universal_settings.luau'),
     (Join-Path $scriptsOutput 'lib\universal_settings_registry.luau'),
     (Join-Path $scriptsOutput 'lib\universal_settings_batches.luau'),
@@ -83,11 +89,12 @@ foreach ($file in $requiredFiles) {
 }
 
 if ($SkipNative) {
-    $existingPlugin = Join-Path $finalOutput 'plugins\universal_settings_bridge.asi'
+    $existingPlugin = Join-Path $finalOutput 'plugins\UniversalSettings.asi'
+    if (-not (Test-Path -LiteralPath $existingPlugin -PathType Leaf)) {
+        $existingPlugin = Join-Path $finalOutput 'plugins\universal_settings_bridge.asi'
+    }
     if (Test-Path -LiteralPath $existingPlugin -PathType Leaf) {
-        $pluginDir = Join-Path $resolvedOutput 'plugins'
-        New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
-        Copy-Item -LiteralPath $existingPlugin -Destination $pluginDir -Force
+        Copy-Item -LiteralPath $existingPlugin -Destination (Join-Path $pluginDir 'UniversalSettings.asi') -Force
     }
 }
 $null = & (Join-Path $PSScriptRoot 'vmod.ps1') -Manifest $manifest -Payload $resolvedOutput -Write

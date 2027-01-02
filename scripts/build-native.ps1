@@ -58,6 +58,10 @@ $header = @(
 ) -join "`n"
 [IO.File]::WriteAllText((Join-Path $work 'vmod.generated.hpp'), $header + "`n", (New-Object Text.UTF8Encoding($false)))
 
+$config = [IO.File]::ReadAllText((Join-Path $projectRoot 'src\config\UniversalSettings.ini')).Replace("`r`n", "`n")
+$configHeader = '#pragma once' + "`n" + 'namespace universal::config { inline constexpr const char* template_text = R"us_config(' + $config + ')us_config"; }' + "`n"
+[IO.File]::WriteAllText((Join-Path $work 'config.generated.hpp'), $configHeader, (New-Object Text.UTF8Encoding($false)))
+
 # The adapters are compiled in: mod managers keep an existing .ini, so a shipped one would go stale.
 $generated = New-Object System.Text.StringBuilder
 [void]$generated.AppendLine('#pragma once')
@@ -85,9 +89,9 @@ foreach ($path in $libraries) { $link += "/LIBPATH:$path" }
 $output = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $source = Join-Path $projectRoot 'src\native\launcher.cpp'
-$plugin = Join-Path $output 'universal_settings_bridge.asi'
-$object = Join-Path $work 'universal_settings_bridge.obj'
-$implib = Join-Path $work 'universal_settings_bridge.lib'
+$plugin = Join-Path $output 'UniversalSettings.asi'
+$object = Join-Path $work 'UniversalSettings.obj'
+$implib = Join-Path $work 'UniversalSettings.lib'
 & $compiler @common '/MT' '/LD' $source "/Fe:$plugin" "/Fo:$object" @link "/IMPLIB:$implib"
 if ($LASTEXITCODE -ne 0) { throw "Native launcher compilation failed ($LASTEXITCODE)." }
 if (-not (Test-Path -LiteralPath $plugin -PathType Leaf)) { throw "Native output is missing: $plugin" }

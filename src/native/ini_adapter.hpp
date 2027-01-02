@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <regex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -31,9 +32,27 @@ namespace universal::ini {
 namespace fs = std::filesystem;
 
 enum class Kind { toggle, integer, number, list };
+enum class Discovery { safe, standard, aggressive };
+
+inline std::string lower(std::string value);
+inline std::string slug(const std::string& value);
+inline std::string readable(const std::string& key);
+inline std::string shortest(double value);
+
+inline std::optional<Discovery> discovery(const std::string& value) {
+    const auto mode = lower(value);
+    if (mode == "safe") return Discovery::safe;
+    if (mode == "default") return Discovery::standard;
+    if (mode == "aggressive") return Discovery::aggressive;
+    return std::nullopt;
+}
+
+inline const char* discovery_name(Discovery mode) {
+    return mode == Discovery::safe ? "safe" : mode == Discovery::aggressive ? "aggressive" : "default";
+}
 
 struct Switch {
-    std::string id, key, label, section, help;
+    std::string id, key, label, section, help, category;
     std::string on, off; // only for settings whose two states are words, like fix/off
     std::string suffix, format;
     bool fallback = false;
@@ -41,6 +60,9 @@ struct Switch {
     bool bool_numeric = false;
     bool discovered = false;
     bool if_present = false;
+    bool option_current = false;
+    bool binding = false;
+    std::optional<std::string> binding_unset, binding_block;
     double bool_true = 1, bool_false = 0;
     Kind kind = Kind::toggle;
     std::string preset; // the default as the file writes it
@@ -48,7 +70,7 @@ struct Switch {
     double dollar_cap = 0;
     double display_factor = 1;
     int decimals = 0;
-    bool explicit_step = false;
+    bool explicit_step = false, explicit_coarse_step = false;
     std::vector<std::pair<std::string, std::string>> options; // written value, shown label
     std::optional<bool> restart;
     std::string min_if, min_from, max_if, max_from;
@@ -60,10 +82,11 @@ struct Switch {
 struct Mod {
     std::string id, name, file, required_file;
     std::vector<std::string> file_alts, required_alts;
-    std::string live, reload_event, reload_plugin, format, intended_version;
+    std::string live, menu_event, reload_event, reload_plugin, format, intended_version;
     double dollar_cap = 0;
     bool invalid_dollar_cap = false;
     bool discover = true;
+    bool adapter_order = false, category_tabs = false;
     bool restart = false;
     bool create = false; // the mod runs on built-in defaults without the file, so it may be missing
     bool reload_scripts = false;
@@ -72,10 +95,11 @@ struct Mod {
     std::vector<std::string> pause_entries;
     std::vector<Switch> switches;
 };
-struct Row { const Switch* item; bool on; std::string value, category, category_id, label, help, preset; double min = 0, max = 0; };
+struct Row { const Switch* item; bool on; std::string value, category, category_id, label, help, preset; double min = 0, max = 0; bool missing = false; };
 
 inline constexpr size_t chunk_rows = 32;
 inline constexpr std::array<const char*, 3> plugin_dirs{"plugins", "mods", "mods/vicehook"};
+inline constexpr const char* missing_binding = "Missing (restore default)";
 
 inline std::string trim(std::string value) {
     const auto first = value.find_first_not_of(" \t\r\n");
@@ -86,6 +110,13 @@ inline std::string trim(std::string value) {
 inline std::string lower(std::string value) {
     for (char& c : value) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return value;
+}
+
+inline std::string bounded_text(std::string text, size_t limit) {
+    if (text.size() <= limit) return text;
+    text.resize(limit);
+    while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
+    return text;
 }
 
 inline fs::path resolve(const fs::path& root, const std::string& relative);
@@ -168,7 +199,8 @@ inline std::string installed_version(const fs::path& root, const std::string& re
 inline bool valid_reload_plugin(const std::string& target) {
     if (target.empty() || target.size() > 128) return false;
     const auto lower_name = lower(target);
-    if (lower_name == "universal_settings_bridge.asi" || lower_name == "vise_core.dll" || lower_name == "vicehook.dll" ||
+    if (lower_name == "universalsettings.asi" || lower_name == "universal_settings_bridge.asi" ||
+        lower_name == "vise_core.dll" || lower_name == "vicehook.dll" ||
         lower_name.rfind("vise-", 0) == 0) return false;
     for (const unsigned char c : target)
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) return false;
@@ -260,52 +292,173 @@ struct Line {
     size_t value_start = 0, value_end = 0;   // the bare value, without spaces and comment
     std::string section, key, value, heading, category_id, comment, preceding;
     bool header = false;
+    bool quoted = false;
 };
 
 inline bool script_file(const fs::path& path) { return lower(path.extension().string()) == ".luau"; }
 
+inline bool identifier_start(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+inline bool identifier_part(char c) {
+    return identifier_start(c) || (c >= '0' && c <= '9');
+}
+
+inline size_t script_space(const std::string& text, size_t at) {
+    while (at < text.size()) {
+        if (std::isspace(static_cast<unsigned char>(text[at]))) { ++at; continue; }
+        if (text.compare(at, 2, "--") != 0) break;
+        at += 2;
+        if (at < text.size() && text[at] == '[') {
+            size_t close = at + 1;
+            while (close < text.size() && text[close] == '=') ++close;
+            if (close < text.size() && text[close] == '[') {
+                const auto marker = "]" + std::string(close - at - 1, '=') + "]";
+                const auto end = text.find(marker, close + 1);
+                at = end == std::string::npos ? text.size() : end + marker.size();
+                continue;
+            }
+        }
+        const auto end = text.find('\n', at);
+        at = end == std::string::npos ? text.size() : end + 1;
+    }
+    return at;
+}
+
+inline size_t script_string(const std::string& text, size_t at) {
+    const char quote = text[at];
+    if (quote == '[') {
+        size_t open = at + 1;
+        while (open < text.size() && text[open] == '=') ++open;
+        if (open >= text.size() || text[open] != '[') return at;
+        const auto marker = "]" + std::string(open - at - 1, '=') + "]";
+        const auto end = text.find(marker, open + 1);
+        return end == std::string::npos ? text.size() : end + marker.size();
+    }
+    if (quote != '\'' && quote != '"') return at;
+    for (size_t pos = at + 1; pos < text.size(); ++pos) {
+        if (text[pos] == '\\') { if (pos + 1 < text.size()) ++pos; }
+        else if (text[pos] == quote) return pos + 1;
+    }
+    return text.size();
+}
+
+inline std::string script_identifier(const std::string& text, size_t& at) {
+    if (at >= text.size() || !identifier_start(text[at])) return {};
+    const auto start = at++;
+    while (at < text.size() && identifier_part(text[at])) ++at;
+    return text.substr(start, at - start);
+}
+
+inline std::string script_preceding(const std::string& text, size_t key) {
+    const auto line = key == 0 ? 0 : text.rfind('\n', key - 1);
+    size_t start = line == std::string::npos ? 0 : line + 1;
+    if (trim(text.substr(start, key - start)).empty() == false) return {};
+    std::vector<std::string> comments;
+    while (start) {
+        const auto end = start - 1;
+        const auto previous = end ? text.rfind('\n', end - 1) : std::string::npos;
+        start = previous == std::string::npos ? 0 : previous + 1;
+        auto value = trim(text.substr(start, end - start));
+        if (value.rfind("--", 0) != 0 || value.rfind("--!", 0) == 0 || value.rfind("--[", 0) == 0) break;
+        comments.push_back(trim(value.substr(2)));
+    }
+    std::string out;
+    for (auto it = comments.rbegin(); it != comments.rend(); ++it) { if (!out.empty()) out += '\n'; out += *it; }
+    return out;
+}
+
+inline std::string script_inline_comment(const std::string& text, size_t at) {
+    if (at < text.size() && (text[at] == ',' || text[at] == ';')) ++at;
+    while (at < text.size() && (text[at] == ' ' || text[at] == '\t')) ++at;
+    if (text.compare(at, 2, "--") != 0) return {};
+    const auto newline = text.find('\n', at);
+    return trim(text.substr(at + 2, (newline == std::string::npos ? text.size() : newline) - at - 2));
+}
+
 inline std::vector<Line> script_lines(const std::string& text) {
     std::vector<Line> out;
-    size_t start = 0;
-    int depth = 0;
-    bool entered = false;
-    while (start < text.size()) {
-        const auto newline = text.find('\n', start);
-        Line line; line.start = start; line.end = newline == std::string::npos ? text.size() : newline + 1;
-        const auto body = text.substr(start, line.end - start);
-        const auto clean = trim(body);
-        if (!entered) {
-            if (clean.find("local SETTINGS = {") == 0 || clean.find("local SETTINGS={") == 0) { entered = true; depth = 1; }
-        } else if (clean.rfind("--", 0) != 0) {
-            const auto equal = clean.find('=');
-            if (depth == 1 && equal != std::string::npos) {
-                auto key = trim(clean.substr(0, equal));
-                const bool valid = !key.empty() && std::all_of(key.begin(), key.end(), [](unsigned char c) {
-                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-                });
-                if (valid) {
-                    const auto raw_equal = body.find('=');
-                    const auto from = body.find_first_not_of(" \t", raw_equal + 1);
-                    auto to = from == std::string::npos ? body.size() : from;
-                    for (; to < body.size() && body[to] != ',' && body[to] != '\r' && body[to] != '\n'; ++to) {
-                        if (body[to] == '-' && to + 1 < body.size() && body[to + 1] == '-') break;
-                    }
-                    while (to > from && (body[to - 1] == ' ' || body[to - 1] == '\t')) --to;
-                    if (from != std::string::npos && to > from) {
-                        line.section = "SETTINGS"; line.key = key;
-                        line.value = body.substr(from, to - from);
-                        line.value_start = start + from; line.value_end = start + to;
-                        out.push_back(line);
-                    }
+    size_t at = 0, opening = std::string::npos;
+    while (at < text.size()) {
+        at = script_space(text, at);
+        if (at >= text.size()) break;
+        if (text[at] == '\'' || text[at] == '"' || text[at] == '[') {
+            const auto end = script_string(text, at);
+            if (end != at) { at = end; continue; }
+        }
+        const auto word = script_identifier(text, at);
+        if (word == "local") {
+            auto next = script_space(text, at);
+            if (script_identifier(text, next) == "SETTINGS") {
+                next = script_space(text, next);
+                if (next < text.size() && text[next] == '=') {
+                    next = script_space(text, next + 1);
+                    if (next < text.size() && text[next] == '{') { opening = next; break; }
                 }
             }
-            for (const auto c : clean) {
-                if (c == '{') ++depth;
-                if (c == '}') { --depth; if (depth == 0) { entered = false; break; } }
-            }
-            if (depth == 0) break;
         }
-        start = line.end;
+        if (word.empty()) ++at;
+    }
+    if (opening == std::string::npos) return out;
+    at = opening + 1;
+    while (at < text.size()) {
+        at = script_space(text, at);
+        if (at >= text.size() || text[at] == '}') break;
+        if (text[at] == ',' || text[at] == ';') { ++at; continue; }
+        const auto key_start = at;
+        std::string key;
+        if (text[at] == '[') {
+            auto key_at = script_space(text, at + 1);
+            if (key_at < text.size() && (text[key_at] == '\'' || text[key_at] == '"')) {
+                const auto end = script_string(text, key_at);
+                if (end > key_at + 1 && text[end - 1] == text[key_at]) {
+                    key = text.substr(key_at + 1, end - key_at - 2);
+                    key_at = script_space(text, end);
+                    if (key_at < text.size() && text[key_at] == ']') at = key_at + 1;
+                }
+            }
+        } else key = script_identifier(text, at);
+        if (key.empty()) { ++at; continue; }
+        at = script_space(text, at);
+        if (at >= text.size() || text[at] != '=' || (at + 1 < text.size() && text[at + 1] == '=')) { ++at; continue; }
+        const auto from = script_space(text, at + 1);
+        auto end = from;
+        int depth = 0;
+        bool nested = false;
+        while (end < text.size()) {
+            const auto c = text[end];
+            if (c == '\'' || c == '"' || c == '[') {
+                const auto quoted = script_string(text, end);
+                if (quoted != end) { end = quoted; continue; }
+            }
+            if (text.compare(end, 2, "--") == 0) {
+                if (depth == 0) break;
+                const auto next = script_space(text, end);
+                if (next > end) { end = next; continue; }
+            }
+            if (depth == 0 && (c == ',' || c == ';' || c == '}')) break;
+            if (c == '{' || c == '[' || c == '(') { ++depth; nested = true; }
+            else if (c == '}' || c == ']' || c == ')') { if (depth) --depth; }
+            ++end;
+        }
+        auto value_end = end;
+        while (value_end > from && std::isspace(static_cast<unsigned char>(text[value_end - 1]))) --value_end;
+        if (!nested && value_end > from) {
+            Line line;
+            line.section = "SETTINGS"; line.key = key; line.start = key_start; line.end = end;
+            line.preceding = script_preceding(text, key_start);
+            line.comment = script_inline_comment(text, end);
+            line.value_start = from; line.value_end = value_end; line.value = text.substr(from, value_end - from);
+            if (line.value.size() >= 2 && (line.value.front() == '\'' || line.value.front() == '"') &&
+                line.value.back() == line.value.front()) {
+                line.quoted = true; ++line.value_start; --line.value_end;
+                line.value = text.substr(line.value_start, line.value_end - line.value_start);
+            }
+            out.push_back(std::move(line));
+        }
+        at = end;
+        if (at < text.size() && text[at] == '}') break;
     }
     return out;
 }
@@ -328,6 +481,21 @@ inline std::string comment_heading(const std::string& line) {
     size_t last = end + 1;
     while (last > start && value[last - 1] == marker) --last;
     return trim(value.substr(start, last - start));
+}
+
+inline std::optional<bool> word(const std::string& value);
+inline std::optional<double> parse_number(const std::string& value);
+
+inline std::string config_key(const std::string& raw) {
+    auto key = trim(raw);
+    if (key.size() < 2 || (key.front() != '\'' && key.front() != '"') || key.back() != key.front()) return key;
+    const auto quote = key.front();
+    std::string out;
+    for (size_t pos = 1; pos + 1 < key.size(); ++pos) {
+        if (key[pos] == '\\' && pos + 2 < key.size() && (key[pos + 1] == quote || key[pos + 1] == '\\')) ++pos;
+        out += key[pos];
+    }
+    return out;
 }
 
 inline std::vector<Line> lines(const std::string& text) {
@@ -356,7 +524,7 @@ inline std::vector<Line> lines(const std::string& text) {
         } else if (!clean.empty() && clean[0] != ';' && clean[0] != '#') {
             const auto equal = body.find('=');
             if (equal != std::string::npos) {
-                line.key = trim(body.substr(0, equal));
+                line.key = config_key(body.substr(0, equal));
                 auto from = body.find_first_not_of(" \t", equal + 1);
                 auto to = from == std::string::npos ? body.size() : from;
                 char quote = 0;
@@ -369,12 +537,13 @@ inline std::vector<Line> lines(const std::string& text) {
                         else if (c == '\\') escaped = true;
                         else if (c == quote) quote = 0;
                     } else if ((c == '"' || c == '\'') && to == from) quote = c;
-                    else if (c == ';' || c == '#') break;
+                    else if (c == ';' || (c == '#' && (to == from || std::isspace(static_cast<unsigned char>(body[to - 1])) ||
+                        std::isdigit(static_cast<unsigned char>(body[to - 1])) || word(trim(body.substr(from, to - from)))))) break;
                 }
                 if (from == std::string::npos || from > to) from = to;
                 if (to < body.size() && (body[to] == ';' || body[to] == '#')) line.comment = trim(body.substr(to + 1));
                 while (to > from && (body[to - 1] == ' ' || body[to - 1] == '\t')) --to;
-                if (to > from && (body[from] == '"' || body[from] == '\'') && body[to - 1] == body[from]) { ++from; --to; }
+                if (to > from && (body[from] == '"' || body[from] == '\'') && body[to - 1] == body[from]) { line.quoted = true; ++from; --to; }
                 line.value = body.substr(from, to - from);
                 line.value_start = start + from;
                 line.value_end = start + to;
@@ -401,6 +570,19 @@ inline std::vector<Line> lines(const std::string& text) {
 
 struct Metadata { std::string label, help; std::optional<std::string> preset; };
 
+inline std::string preset_value(std::string value) {
+    value = trim(value);
+    if (value.size() >= 2 && (value.front() == '\'' || value.front() == '"') && value.back() == value.front())
+        return value.substr(1, value.size() - 2);
+    const auto parenthesis = value.find('(');
+    if (parenthesis != std::string::npos && parenthesis > 0 && std::isspace(static_cast<unsigned char>(value[parenthesis - 1]))) {
+        const auto candidate = trim(value.substr(0, parenthesis));
+        if (word(candidate) || parse_number(candidate)) value = candidate;
+    }
+    while (!value.empty() && (value.back() == '.' || value.back() == ',' || value.back() == ';')) value.pop_back();
+    return trim(value);
+}
+
 inline Metadata metadata(const Line& line) {
     Metadata out;
     const auto comment = [&](std::string text) {
@@ -411,13 +593,13 @@ inline Metadata metadata(const Line& line) {
             const auto key = lower(trim(text.substr(0, marker)));
             const auto value = trim(text.substr(marker + 1));
             if (key == "label" || key == "name") { if (!value.empty()) out.label = value; return; }
-            if (key == "default" || key == "defaults to") { if (!value.empty()) out.preset = value; return; }
+            if (key == "default" || key == "defaults to") { if (!value.empty()) out.preset = preset_value(value); return; }
             if (key == "description" || key == "help") { if (!value.empty()) text = value; }
         }
         const auto lower_text = lower(text);
         if (lower_text.find("default is ") == 0 || lower_text.find("defaults to ") == 0) {
             const auto value = text.substr(lower_text.find("default is ") == 0 ? 11 : 12);
-            if (!value.empty()) out.preset = trim(value);
+            if (!value.empty()) out.preset = preset_value(value);
             return;
         }
         if (lower_text == "enabled by default" || lower_text == "on by default") { out.preset = "true"; return; }
@@ -433,8 +615,8 @@ inline Metadata metadata(const Line& line) {
         at = newline + 1;
     }
     comment(line.comment);
-    if (out.help.size() > 256) out.help.resize(256);
-    if (out.label.size() > 256) out.label.resize(256);
+    out.help = bounded_text(out.help, 256);
+    out.label = bounded_text(out.label, 256);
     return out;
 }
 
@@ -443,6 +625,147 @@ inline std::optional<bool> word(const std::string& value) {
     if (v == "true" || v == "yes" || v == "on") return true;
     if (v == "false" || v == "no" || v == "off") return false;
     return std::nullopt;
+}
+
+struct BooleanHint { bool zero, one; };
+
+inline std::optional<BooleanHint> boolean_states(const Line& line) {
+    if (line.quoted || (line.value != "0" && line.value != "1")) return std::nullopt;
+    const auto text = lower(line.preceding + " " + line.comment);
+    std::optional<bool> zero, one;
+    for (size_t pos = 0; pos < text.size(); ++pos) {
+        if ((text[pos] != '0' && text[pos] != '1') || (pos && (std::isalnum(static_cast<unsigned char>(text[pos - 1])) || text[pos - 1] == '_')) ||
+            (pos + 1 < text.size() && (std::isalnum(static_cast<unsigned char>(text[pos + 1])) || text[pos + 1] == '_'))) continue;
+        auto at = pos + 1;
+        while (at < text.size() && (std::isspace(static_cast<unsigned char>(text[at])) || text[at] == '=' || text[at] == ':' || text[at] == '-')) ++at;
+        const auto token = [&]() {
+            const auto start = at;
+            while (at < text.size() && std::isalpha(static_cast<unsigned char>(text[at]))) ++at;
+            return text.substr(start, at - start);
+        };
+        auto next = token();
+        if (next == "is" || next == "means" || next == "for" || next == "to" || next == "turns" || next == "turn" || next == "sets" || next == "set") {
+            while (at < text.size() && std::isspace(static_cast<unsigned char>(text[at]))) ++at;
+            next = token();
+        }
+        std::optional<bool> state;
+        if (next == "on" || next == "enabled" || next == "enable" || next == "enables" || next == "true") state = true;
+        if (next == "off" || next == "disabled" || next == "disable" || next == "disables" || next == "false") state = false;
+        if (!state) continue;
+        auto& seen = text[pos] == '0' ? zero : one;
+        if (seen && *seen != *state) return std::nullopt;
+        seen = *state;
+    }
+    if (!zero || !one || *zero == *one) return std::nullopt;
+    return BooleanHint{*zero, *one};
+}
+
+inline std::optional<bool> boolean_hint(const Line& line) {
+    const auto states = boolean_states(line);
+    if (!states) return std::nullopt;
+    return line.value == "1" ? states->one : states->zero;
+}
+
+inline bool boolean_key(const std::string& key) {
+    std::string normalized;
+    for (size_t i = 0; i < key.size(); ++i) {
+        const auto c = key[i];
+        if (i && c >= 'A' && c <= 'Z' && key[i - 1] >= 'a' && key[i - 1] <= 'z') normalized += '_';
+        normalized += c == '-' || c == '.' || c == ' ' ? '_' : c;
+    }
+    normalized = lower(normalized);
+    const std::string name = "_" + normalized + "_";
+    for (const auto& token : {"_enabled_", "_disabled_", "_enable_", "_disable_", "_toggle_", "_active_", "_inactive_",
+        "_show_", "_hide_", "_visible_", "_visibility_", "_allow_", "_use_", "_using_", "_debug_", "_notify_", "_notifications_",
+        "_skip_", "_force_", "_autosave_", "_autostart_"}) if (name.find(token) != std::string::npos) return true;
+    return name.find("_is_") == 0 || name.find("_has_") == 0 || name.find("_can_") == 0 || name.find("_should_") == 0;
+}
+
+inline std::optional<std::pair<double, double>> numeric_range(const Line& line) {
+    auto text = lower(line.preceding + " " + line.comment);
+    for (const auto& dash : {"\xE2\x80\x93", "\xE2\x80\x94"}) {
+        for (auto at = text.find(dash); at != std::string::npos; at = text.find(dash, at + 1)) text.replace(at, 3, "-");
+    }
+    static const std::string number = R"([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))";
+    static const std::regex range(R"((?:\b(?:range|from|between)\s*[:=]?\s*)?()" + number + R"()\s*(?:to|through|\.\.|-)\s*()" + number + R"())");
+    static const std::regex minimum(R"(\bmin(?:imum)?\s*[:=]?\s*()" + number + R"())");
+    static const std::regex maximum(R"(\bmax(?:imum)?\s*[:=]?\s*()" + number + R"())");
+    std::smatch match;
+    if (std::regex_search(text, match, range)) {
+        const auto min = parse_number(match[1].str()), max = parse_number(match[2].str());
+        if (min && max && *min < *max) return std::pair{*min, *max};
+    }
+    std::smatch low, high;
+    if (std::regex_search(text, low, minimum) && std::regex_search(text, high, maximum)) {
+        const auto min = parse_number(low[1].str()), max = parse_number(high[1].str());
+        if (min && max && *min < *max) return std::pair{*min, *max};
+    }
+    return std::nullopt;
+}
+
+inline std::optional<double> numeric_step(const Line& line) {
+    const auto text = lower(line.preceding + " " + line.comment);
+    static const std::regex step(R"(\b(?:step|increment)\s*[:=]?\s*([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)))");
+    std::smatch match;
+    if (std::regex_search(text, match, step)) if (const auto value = parse_number(match[1].str()); value && *value > 0) return value;
+    return std::nullopt;
+}
+
+inline int decimals(const std::string& value);
+inline double default_step(Kind kind, double min, double max, double preset);
+
+inline std::optional<Switch> infer_setting(const Line& line, Discovery mode) {
+    if (line.key.empty() || line.header) return std::nullopt;
+    const auto info = metadata(line);
+    const auto states = mode == Discovery::safe ? std::optional<BooleanHint>{} : boolean_states(line);
+    auto on = word(line.value);
+    if (!on && states) on = boolean_hint(line);
+    if (mode == Discovery::aggressive && !on && !line.quoted && (line.value == "0" || line.value == "1") &&
+        boolean_key(line.key)) on = line.value == "1";
+    const auto raw = line.value.size() > 1 && line.value.back() == '%' ? trim(line.value.substr(0, line.value.size() - 1)) : line.value;
+    const auto current = parse_number(raw);
+    auto range = mode == Discovery::aggressive && current && !line.quoted ? numeric_range(line) : std::optional<std::pair<double, double>>{};
+    if (mode == Discovery::aggressive && current && !line.quoted && !range && line.value.back() == '%' &&
+        *current >= 0 && *current <= 100) range = std::pair{0.0, 100.0};
+    if (range && *current >= range->first && *current <= range->second &&
+        !(on && range->first == 0 && range->second == 1)) {
+        Switch item;
+        item.key = line.key; item.section = line.section; item.id = slug(line.section.empty() ? line.key : line.section + "." + line.key);
+        item.label = info.label.empty() ? readable(line.key) : info.label; item.help = info.help;
+        item.min = range->first; item.max = range->second;
+        const auto step = numeric_step(line);
+        const bool whole = current && *current == std::floor(*current) && range->first == std::floor(range->first) &&
+            range->second == std::floor(range->second) && (!step || *step == std::floor(*step)) && decimals(raw) == 0;
+        item.kind = whole ? Kind::integer : Kind::number;
+        item.preset = shortest(*current);
+        if (info.preset) if (const auto preset = parse_number(*info.preset); preset && *preset >= item.min && *preset <= item.max) {
+            item.preset = shortest(*preset); item.explicit_default = true;
+        }
+        item.step = step.value_or(default_step(item.kind, item.min, item.max, *current));
+        item.explicit_step = step.has_value();
+        item.decimals = std::max(decimals(raw), decimals(shortest(item.step)));
+        if (line.value.back() == '%') item.suffix = "%";
+        if (!item.explicit_default) {
+            const std::string hint = "Range found in config comments; default uses the current value.";
+            if (item.help.size() + hint.size() + 1 > 256) item.help = bounded_text(item.help, 256 - hint.size() - 1);
+            item.help += (item.help.empty() ? "" : " ") + hint;
+        }
+        return item;
+    }
+    if (!on) return std::nullopt;
+    Switch item;
+    item.key = line.key; item.section = line.section; item.id = slug(line.section.empty() ? line.key : line.section + "." + line.key);
+    item.label = info.label.empty() ? readable(line.key) : info.label; item.help = info.help;
+    if (states) { item.on = states->one ? "1" : "0"; item.off = states->one ? "0" : "1"; }
+    auto preset = *on;
+    if (info.preset) {
+        if (*info.preset == "1") preset = states ? states->one : true;
+        else if (*info.preset == "0") preset = states ? states->zero : false;
+        else if (const auto documented = word(*info.preset)) preset = *documented;
+    }
+    item.fallback = preset;
+    item.preset = states ? (preset ? item.on : item.off) : preset ? "true" : "false";
+    return item;
 }
 
 // Nothing when the value is neither state: a file may hold a number or a third choice there.
@@ -512,12 +835,22 @@ inline double default_step(Kind kind, double min, double max, double preset) {
     return nice * power;
 }
 
-inline double default_coarse_step(Kind kind, double min, double max, double step) {
+inline double default_coarse_step(Kind kind, double min, double max, double step, double requested = 0) {
     const auto span = max - min;
     if (!std::isfinite(step) || step <= 0 || !std::isfinite(span) || span <= 0) return step;
-    auto coarse = std::min(span, step * 10);
-    if (kind == Kind::integer) coarse = std::max(1.0, std::floor(coarse));
-    return coarse;
+    const auto minimum = span * 0.05;
+    if (requested >= minimum && requested >= step) return requested;
+    const auto target = requested > 0 ? std::max(requested, minimum) :
+        std::max(minimum, std::min(step * 10, span * 0.2));
+    const auto unit = kind == Kind::integer ? std::max(1.0, std::ceil(step)) : step;
+    auto coarse = std::max(step, std::round(target / unit) * unit);
+    if (coarse < minimum - 1e-9) coarse = std::ceil(minimum / unit - 1e-9) * unit;
+    if (kind == Kind::integer && step == 1 && requested <= 0 && target > 10) {
+        const auto power = std::pow(10.0, std::floor(std::log10(target)));
+        coarse = std::max(coarse, std::ceil(target / power - 1e-9) * power);
+    }
+    if (requested <= 0 && coarse == step && span >= step * 4) coarse = std::min(span, step * 2);
+    return std::min(std::max(step, span), coarse);
 }
 
 inline std::optional<double> setting_number(const Switch& item, const std::string& raw) {
@@ -550,6 +883,7 @@ inline std::optional<std::string> shown(const Switch& item, const std::string& r
     }
     if (item.kind == Kind::list) {
         for (const auto& [value, label] : item.options) if (lower(value) == lower(raw)) return label;
+        if (item.option_current && !raw.empty()) return raw;
         return std::nullopt;
     }
     if (raw.empty() && item.key == "KeepDistance" && item.section == "Arrows") return shortest(15);
@@ -569,6 +903,8 @@ inline std::optional<std::string> written(const Switch& item, const std::string&
     }
     if (item.kind == Kind::list) {
         for (const auto& [raw, label] : item.options) if (label == value) return raw;
+        if (item.binding && value == missing_binding) return std::nullopt;
+        if (item.option_current && value == old) return old;
         return std::nullopt;
     }
     const auto parsed = parse_number(value);
@@ -669,12 +1005,15 @@ inline std::vector<Mod> parse_manifest(const std::string& text) {
             else if (key == "live") mod.live = value;
             else if (key == "format") mod.format = value;
             else if (key == "discover") mod.discover = yes;
+            else if (key == "order") mod.adapter_order = value == "adapter";
+            else if (key == "tabs") mod.category_tabs = value == "categories";
             else if (key == "dollar_cap") {
                 const auto cap = parse_number(value);
                 if (cap && *cap > 0) mod.dollar_cap = *cap;
                 else mod.invalid_dollar_cap = true;
             }
             else if (key == "reload_event") mod.reload_event = value;
+            else if (key == "menu_event") mod.menu_event = value;
             else if (key == "reload_plugin") mod.reload_plugin = value;
             else if (key == "reload_scripts") mod.reload_scripts = yes;
             else if (key == "create") mod.create = yes;
@@ -686,6 +1025,7 @@ inline std::vector<Mod> parse_manifest(const std::string& text) {
             if (key == "key") item.key = value;
             else if (key == "label") item.label = value;
             else if (key == "section") item.section = value;
+            else if (key == "category") item.category = value;
             else if (key == "on") item.on = value;
             else if (key == "off") item.off = value;
             else if (key == "default") { item.fallback = yes; item.preset = value; item.explicit_default = true; }
@@ -694,6 +1034,28 @@ inline std::vector<Mod> parse_manifest(const std::string& text) {
             else if (key == "format") item.format = value;
             else if (key == "bool_numeric") item.bool_numeric = yes;
             else if (key == "if_present") item.if_present = yes;
+            else if (key == "option_current") item.option_current = yes;
+            else if (key == "binding") item.binding = yes;
+            else if (key == "binding_unset") item.binding_unset = value;
+            else if (key == "binding_block") item.binding_block = value;
+            else if (key == "options" && value == "keys") {
+                item.binding = true;
+                item.options.emplace_back("none", "None");
+                for (char letter = 'A'; letter <= 'Z'; ++letter) item.options.emplace_back(std::string(1, letter), std::string(1, letter));
+                for (char digit = '0'; digit <= '9'; ++digit) item.options.emplace_back(std::string(1, digit), std::string(1, digit));
+                for (int function = 1; function <= 24; ++function) item.options.emplace_back("F" + std::to_string(function), "F" + std::to_string(function));
+                for (int numpad = 0; numpad <= 9; ++numpad) item.options.emplace_back("NUMPAD" + std::to_string(numpad), "Numpad " + std::to_string(numpad));
+                for (const auto& special : {"INSERT", "DELETE", "HOME", "END", "PAGEUP", "PAGEDOWN", "PAUSE", "SCROLLLOCK"})
+                    item.options.emplace_back(special, special);
+            }
+            else if (key == "options" && value == "buttons") {
+                item.binding = true;
+                for (const auto& button : std::vector<std::pair<std::string, std::string>>{
+                    {"none", "None"}, {"A", "A"}, {"B", "B"}, {"X", "X"}, {"Y", "Y"}, {"LB", "LB"}, {"RB", "RB"},
+                    {"LT", "LT"}, {"RT", "RT"}, {"DPAD_UP", "D-pad Up"}, {"DPAD_DOWN", "D-pad Down"},
+                    {"DPAD_LEFT", "D-pad Left"}, {"DPAD_RIGHT", "D-pad Right"}, {"MENU", "Menu"}, {"VIEW", "View"},
+                    {"LS", "L3"}, {"RS", "R3"}}) item.options.push_back(button);
+            }
             else if (key == "bool_true") item.bool_true = parse_number(value).value_or(1);
             else if (key == "bool_false") item.bool_false = parse_number(value).value_or(0);
             else if (key == "display_factor") {
@@ -736,7 +1098,7 @@ inline std::vector<Mod> parse_manifest(const std::string& text) {
             }
             else if (key == "course_step" || key == "coarse_step") {
                 const auto coarse = parse_number(value);
-                if (coarse && *coarse > 0) item.coarse_step = *coarse;
+                if (coarse && *coarse > 0) { item.coarse_step = *coarse; item.explicit_coarse_step = true; }
                 else item.invalid = true;
             }
             else if (key == "option") {
@@ -763,6 +1125,19 @@ inline std::vector<Mod> parse_manifest(const std::string& text) {
         if (mod.reload_plugin == "1" || mod.reload_plugin == "true") mod.reload_plugin = fs::path(mod.required_file).filename().string();
         for (auto& item : mod.switches) {
             item.id = slug(item.section.empty() ? item.key : item.section + "." + item.key);
+            if (item.binding_unset || item.binding_block) item.binding = true;
+            if (item.binding && item.kind != Kind::list) item.invalid = true;
+            const auto binding_option = [&](const std::optional<std::string>& raw, const char* label) {
+                if (!raw || std::any_of(item.options.begin(), item.options.end(), [&](const auto& option) { return option.first == *raw; })) return;
+                item.options.emplace_back(*raw, label);
+            };
+            binding_option(item.binding_unset, "Unbound");
+            binding_option(item.binding_block, "Blocked");
+            if (item.binding && !item.preset.empty() &&
+                std::none_of(item.options.begin(), item.options.end(), [&](const auto& option) { return lower(option.first) == lower(item.preset); }))
+                item.options.emplace_back(item.preset, item.preset);
+            if (item.binding && (item.options.size() >= 128 ||
+                std::any_of(item.options.begin(), item.options.end(), [](const auto& option) { return option.second == missing_binding; }))) item.invalid = true;
             if (item.kind == Kind::toggle) item.preset = item.on.empty() ? (item.fallback ? "1" : "0") : item.fallback ? item.on : item.off;
             if (item.format.empty() && (item.kind == Kind::integer || item.kind == Kind::number)) item.format = mod.format;
             if (item.format == "plain") item.format.clear();
@@ -834,19 +1209,26 @@ inline std::optional<fs::path> locate(const Mod& mod, const fs::path& root) {
     files.insert(files.end(), mod.file_alts.begin(), mod.file_alts.end());
     if (!mod.required_file.empty()) required.push_back(mod.required_file);
     required.insert(required.end(), mod.required_alts.begin(), mod.required_alts.end());
-    for (const auto& candidate : files) for (const char* dir : plugin_dirs) {
-        const auto file = resolve(root, at(candidate, dir));
-        bool installed = required.empty();
-        for (const auto& proof : required) for (const char* proof_dir : plugin_dirs)
-            if (file_exists(resolve(root, at(proof, proof_dir)))) installed = true;
-        if (!file.empty() && installed && (file_exists(file) || (mod.create && !required.empty()))) return file;
+    std::vector<const char*> preferred;
+    bool installed = required.empty();
+    for (const auto& proof : required) for (const char* dir : plugin_dirs) if (file_exists(resolve(root, at(proof, dir)))) {
+        installed = true;
+        if (proof.find("{dir}") != std::string::npos && std::find(preferred.begin(), preferred.end(), dir) == preferred.end()) preferred.push_back(dir);
+    }
+    if (!installed) return std::nullopt;
+    for (const auto& candidate : files) {
+        std::vector<const char*> dirs;
+        if (candidate.find("{dir}") != std::string::npos) dirs = preferred;
+        for (const char* dir : plugin_dirs) if (std::find(dirs.begin(), dirs.end(), dir) == dirs.end()) dirs.push_back(dir);
+        for (const char* dir : dirs) {
+            const auto file = resolve(root, at(candidate, dir));
+            if (!file.empty() && (file_exists(file) || (mod.create && !required.empty()))) return file;
+        }
     }
     return std::nullopt;
 }
 
-inline std::string readable(const std::string& key);
-
-inline bool discover_settings(Mod& mod, const std::string& text) {
+inline bool discover_settings(Mod& mod, const std::string& text, Discovery mode = Discovery::standard) {
     if (!mod.discover) return false;
     std::set<std::string> keys, ids;
     for (const auto& item : mod.switches) {
@@ -857,23 +1239,15 @@ inline bool discover_settings(Mod& mod, const std::string& text) {
     std::vector<Switch> discovered;
     const auto all = script_file(mod.file) ? script_lines(text) : lines(text);
     for (const auto& line : all) {
-        if (line.key.empty() || line.header) continue;
-        const auto on = word(line.value);
-        if (!on || keys.contains("\x1f" + lower(line.key)) ||
+        if (line.key.empty() || line.header || (line.quoted && script_file(mod.file))) continue;
+        auto inferred = infer_setting(line, mode);
+        if (!inferred) continue;
+        if (keys.contains("\x1f" + lower(line.key)) ||
             !keys.insert(lower(line.section) + "\x1f" + lower(line.key)).second) continue;
         const auto id = slug(line.section.empty() ? line.key : line.section + "." + line.key);
         if (!ids.insert(lower(id)).second) continue;
-        const auto info = metadata(line);
-        auto preset = *on;
-        if (info.preset) {
-            if (*info.preset == "1") preset = true;
-            else if (*info.preset == "0") preset = false;
-            else if (const auto documented = word(*info.preset)) preset = *documented;
-        }
-        Switch item;
-        item.id = id; item.key = line.key; item.section = line.section; item.discovered = true;
-        item.label = info.label.empty() ? readable(line.key) : info.label;
-        item.help = info.help; item.fallback = preset; item.preset = preset ? "true" : "false";
+        auto item = std::move(*inferred);
+        item.discovered = true;
         discovered.push_back(std::move(item));
     }
     auto old = mod.switches.begin();
@@ -881,8 +1255,9 @@ inline bool discover_settings(Mod& mod, const std::string& text) {
     for (; old != mod.switches.end(); ++old) if (old->discovered) {
         if (index >= discovered.size()) break;
         const auto& next = discovered[index++];
-        if (old->id != next.id || old->key != next.key || old->section != next.section ||
-            old->label != next.label || old->help != next.help || old->preset != next.preset) break;
+        if (old->id != next.id || old->key != next.key || old->section != next.section || old->kind != next.kind ||
+            old->label != next.label || old->help != next.help || old->preset != next.preset || old->min != next.min ||
+            old->max != next.max || old->step != next.step || old->on != next.on || old->off != next.off) break;
     }
     if (old == mod.switches.end() && index == discovered.size()) return false;
     std::erase_if(mod.switches, [](const auto& item) { return item.discovered; });
@@ -901,7 +1276,7 @@ inline std::vector<Row> rows(const Mod& mod, const std::string& text) {
         if (!line && (item.if_present || script_file(mod.file))) continue;
         found.push_back({&item, line, found.size()});
     }
-    std::stable_sort(found.begin(), found.end(), [](const Located& a, const Located& b) {
+    if (!mod.adapter_order) std::stable_sort(found.begin(), found.end(), [](const Located& a, const Located& b) {
         if (!a.line || !b.line) return a.line != nullptr && b.line == nullptr;
         return a.line->start < b.line->start;
     });
@@ -916,14 +1291,21 @@ inline std::vector<Row> rows(const Mod& mod, const std::string& text) {
         }
         const auto value = shown(item, line ? line->value : item.preset, max, min);
         if (!value) continue;
-        const auto category = line && !line->heading.empty() ? line->heading : item.section;
-        const auto category_id = line && !line->category_id.empty() ? line->category_id :
+        const bool missing = !line && item.binding && item.kind == Kind::list &&
+            std::none_of(item.options.begin(), item.options.end(), [](const auto& option) { return option.second == missing_binding; });
+        const auto category = !item.category.empty() ? item.category : line && !line->heading.empty() ? line->heading : item.section;
+        const auto category_id = !item.category.empty() ? "adapter" + lower(item.category) : line && !line->category_id.empty() ? line->category_id :
             item.section.empty() ? std::string{} : "section" + lower(item.section) + ":1";
         const auto info = line ? metadata(*line) : Metadata{};
         const auto label = item.label.empty() ? info.label : std::string{};
-        const auto help = item.help.empty() ? info.help : std::string{};
+        auto help = item.help.empty() ? info.help : std::string{};
+        if (missing) {
+            const std::string hint = "Key is missing; Restore Default adds it without changing other settings.";
+            if (help.size() + hint.size() + 1 > 256) help = bounded_text(help, 256 - hint.size() - 1);
+            help += (help.empty() ? "" : " ") + hint;
+        }
         const auto preset = !item.explicit_default && info.preset && shown(item, *info.preset, max, min) ? *info.preset : std::string{};
-        out.push_back({&item, *value == "true", *value, category, category_id, label, help, preset, min, max});
+        out.push_back({&item, *value == "true", missing ? missing_binding : *value, category, category_id, label, help, preset, min, max, missing});
     }
     return out;
 }
@@ -1006,9 +1388,29 @@ inline bool write(const fs::path& path, const Switch& item, const std::string& v
 
 inline std::string section_title(const std::string& raw);
 
-inline std::string registration(const Mod& mod, const std::vector<Row>& all, size_t index, size_t total) {
+inline std::vector<std::pair<size_t, size_t>> batch_ranges(const std::vector<Row>& rows) {
+    std::vector<std::pair<size_t, size_t>> out;
+    size_t from = 0, cost = 0;
+    for (size_t pos = 0; pos < rows.size(); ++pos) {
+        const auto& row = rows[pos];
+        size_t next = 14 + row.item->options.size();
+        if (row.missing || (row.item->option_current && !row.value.empty() &&
+            std::none_of(row.item->options.begin(), row.item->options.end(), [&](const auto& option) { return option.second == row.value; }))) ++next;
+        if (pos > from && (pos - from >= chunk_rows || cost + next > 360)) {
+            out.emplace_back(from, pos); from = pos; cost = 0;
+        }
+        cost += next;
+    }
+    if (from < rows.size()) out.emplace_back(from, rows.size());
+    return out;
+}
+
+inline std::string registration(const Mod& mod, const std::vector<Row>& all, size_t index, size_t total,
+    std::optional<std::pair<size_t, size_t>> range = {}) {
     std::string out = "{\"protocol\":1,\"mod\":{\"id\":" + quote(mod.id) + ",\"name\":" + quote(mod.name) + ",\"sync\":true";
+    if (mod.category_tabs) out += ",\"category_tabs\":true";
     if (!mod.live.empty()) out += ",\"live\":" + quote(mod.live);
+    if (!mod.menu_event.empty()) out += ",\"menu_event\":" + quote(mod.menu_event);
     if (!mod.reload_event.empty()) out += ",\"reload_event\":" + quote(mod.reload_event);
     if (mod.reload_scripts) out += ",\"reload_scripts\":true";
     if (!mod.menu_pages.empty()) {
@@ -1023,9 +1425,11 @@ inline std::string registration(const Mod& mod, const std::vector<Row>& all, siz
     }
     if (mod.owns_pause_entry) out += ",\"owns_pause_entry\":true";
     out += "},\"batch\":{\"index\":" + std::to_string(index) + ",\"total\":" + std::to_string(total) + "},\"settings\":[";
-    for (size_t pos = (index - 1) * chunk_rows; pos < all.size() && pos < index * chunk_rows; ++pos) {
+    const auto from = range ? range->first : (index - 1) * chunk_rows;
+    const auto to = range ? range->second : std::min(all.size(), index * chunk_rows);
+    for (size_t pos = from; pos < all.size() && pos < to; ++pos) {
         const auto& item = *all[pos].item;
-        if (pos % chunk_rows) out += ",";
+        if (pos != from) out += ",";
         const auto json = [&](const std::string& value) { return item.kind == Kind::list ? quote(value) : value; };
         const char* type = item.kind == Kind::integer ? "integer" : item.kind == Kind::number ? "number" : item.kind == Kind::list ? "enum" : "boolean";
         auto preset = shown(item, all[pos].preset.empty() ? item.preset : all[pos].preset).value_or(all[pos].value);
@@ -1042,16 +1446,30 @@ inline std::string registration(const Mod& mod, const std::vector<Row>& all, siz
                 ",\"category_id\":" + quote(all[pos].category_id);
         }
         const auto help = item.help.empty() ? all[pos].help : item.help;
-        if (!help.empty()) out += ",\"description\":" + quote(help);
+        if (!help.empty()) out += ",\"description\":" + quote(bounded_text(help, 256));
         if (!item.format.empty()) out += ",\"format\":" + quote(item.format);
         if (item.kind == Kind::integer || item.kind == Kind::number)
             out += ",\"min\":" + shortest(all[pos].min) + ",\"max\":" + shortest(all[pos].max) + ",\"ui_step\":" + shortest(item.step);
         if (item.fine_step > 0) out += ",\"fine_step\":" + shortest(item.fine_step);
-        if (item.coarse_step > 0 && item.format != "currency") out += ",\"coarse_step\":" + shortest(item.coarse_step);
+        if ((item.kind == Kind::integer || item.kind == Kind::number) && item.format != "currency") {
+            const auto requested = item.explicit_coarse_step ? item.coarse_step :
+                item.format == "dollars" && item.display_factor == 1000 && item.step < 1000 ? 1000 : 0;
+            const auto coarse = default_coarse_step(item.kind, all[pos].min, all[pos].max, item.step, requested);
+            if (coarse > 0) out += ",\"coarse_step\":" + shortest(coarse);
+        }
         if (item.display_factor != 1) out += ",\"display_factor\":" + shortest(item.display_factor);
         if (item.kind == Kind::list) {
             out += ",\"options\":[";
             for (size_t i = 0; i < item.options.size(); ++i) out += (i ? "," : "") + quote(item.options[i].second);
+            if (item.option_current && !all[pos].value.empty() &&
+                !all[pos].missing && std::none_of(item.options.begin(), item.options.end(), [&](const auto& option) { return option.second == all[pos].value; })) {
+                if (!item.options.empty()) out += ",";
+                out += quote(all[pos].value);
+            }
+            if (all[pos].missing) {
+                if (!item.options.empty()) out += ",";
+                out += quote(missing_binding);
+            }
             out += "]";
         }
         out += "}";
@@ -1085,21 +1503,32 @@ inline std::string section_title(const std::string& raw) {
 
 // Mods without an adapter: a config file named after its plugin, and only settings that are
 // spelled true/false, yes/no or on/off. A bare 1 or 0 could just as well be an amount.
-inline std::vector<Mod> discover(const fs::path& root, const std::vector<fs::path>& known) {
+inline std::vector<Mod> discover(const fs::path& root, const std::vector<fs::path>& known, Discovery mode = Discovery::standard) {
     std::vector<Mod> out;
     std::error_code error;
-    for (const char* dir : {"plugins", "mods", "mods/vicehook", "scripts"}) {
+    std::set<std::string> seen_mods;
+    std::vector<fs::path> dirs{"plugins", "mods", "mods/vicehook", "scripts"};
+    for (fs::directory_iterator package(root / "packages", error), end; !error && package != end; package.increment(error)) {
+        if (!package->is_directory()) continue;
+        const auto relative = fs::path("packages") / package->path().filename();
+        for (const char* dir : {"plugins", "mods", "scripts"}) dirs.push_back(relative / dir);
+    }
+    for (const auto& dir : dirs) {
+        const auto relative = dir.generic_string();
+        const bool package = dir.begin() != dir.end() && *dir.begin() == "packages";
+        const auto scripts = package ? dir.parent_path() / "scripts" : fs::path("scripts");
         for (fs::directory_iterator it(root / dir, error), end; !error && it != end; it.increment(error)) {
             const auto& path = it->path();
             const auto extension = lower(path.extension().string());
             if (extension != ".ini" && extension != ".toml" && extension != ".cfg") continue;
             auto plugin = path;
             const auto stem = path.stem().string();
-            if (lower(stem) == "universal_settings" || lower(stem) == "universal_settings_config") continue;
-            const auto script = root / "scripts" / (stem + ".luau");
-            const bool script_backed = std::string(dir) == "scripts" || file_exists(script);
+            if (lower(stem) == "universalsettings" || lower(stem) == "universal_settings" ||
+                lower(stem) == "universal_settings_config" || seen_mods.contains(lower(stem))) continue;
+            const auto script = root / scripts / (stem + ".luau");
+            const bool script_backed = dir.filename() == "scripts" || file_exists(script);
             if (!file_exists(plugin.replace_extension(".asi")) && !file_exists(plugin.replace_extension(".dll")) && !script_backed) continue;
-            if (std::string(dir) == "scripts" && !file_exists(script)) continue;
+            if (dir.filename() == "scripts" && !file_exists(script)) continue;
             if (std::any_of(known.begin(), known.end(), [&](const fs::path& other) {
                     return lower(other.lexically_normal().string()) == lower(path.lexically_normal().string()); })) continue;
             std::string text;
@@ -1107,33 +1536,20 @@ inline std::vector<Mod> discover(const fs::path& root, const std::vector<fs::pat
             Mod mod;
             mod.id = slug("config_" + stem);
             mod.name = readable(stem);
-            mod.file = std::string(dir) + "/" + path.filename().string();
-            if (file_exists(plugin)) mod.required_file = std::string(dir) + "/" + plugin.filename().string();
+            mod.file = relative + "/" + path.filename().string();
+            if (file_exists(plugin)) mod.required_file = relative + "/" + plugin.filename().string();
             mod.live = "unknown";
             if (is_vise(mod)) continue;
             mod.reload_scripts = script_backed;
             std::set<std::string> ids;
             const auto all = lines(text);
             for (const auto& line : all) {
-                const auto on = line.key.empty() ? std::optional<bool>{} : word(line.value);
-                if (!on || mod.switches.size() >= 512) continue;
-                Switch item;
-                item.key = line.key;
-                item.section = line.section;
-                item.id = slug(line.section.empty() ? line.key : line.section + "." + line.key);
-                item.fallback = *on;
-                item.preset = *on ? "true" : "false";
-                const auto info = metadata(line);
-                if (info.preset) {
-                    const auto preset = *info.preset == "1" ? std::optional<bool>{true} :
-                        *info.preset == "0" ? std::optional<bool>{false} : word(*info.preset);
-                    if (preset) { item.fallback = *preset; item.preset = *preset ? "true" : "false"; }
-                }
-                item.label = info.label.empty() ? readable(line.key) : info.label;
-                item.help = info.help;
+                auto inferred = infer_setting(line, mode);
+                if (!inferred || mod.switches.size() >= 512) continue;
+                auto item = std::move(*inferred);
                 if (ids.insert(item.id).second) mod.switches.push_back(std::move(item));
             }
-            if (!mod.switches.empty()) out.push_back(std::move(mod));
+            if (!mod.switches.empty()) { seen_mods.insert(lower(stem)); out.push_back(std::move(mod)); }
         }
         error.clear();
     }

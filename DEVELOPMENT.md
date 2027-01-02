@@ -11,8 +11,8 @@ See [AGENTS.md](AGENTS.md) for repository rules, including external deployment.
 - A VISE 1.2.0 or newer **source tree**, not just the distributed runner.
   The bridge needs both `sdk\include` and `core\include`.
 - For the full runtime and end-to-end tests, a built VISE offline test host
-  and the released VISE Luau plugin.
-- The standalone registry suite uses `luau` on `PATH`, if available.
+  and the VISE Luau plugin, plus CMake and the offline core/compat libraries.
+- The standalone registry suite needs `luau` on `PATH` or an explicit CLI path.
 
 ## Build and validate
 
@@ -23,11 +23,11 @@ source tree.
 .\scripts\build.ps1 -ViseSdkPath 'C:\path\to\VISE\sdk\include' -TestNative
 ```
 
-The build compiles `src\native\launcher.cpp`, embeds `src\adapters\*.ini`, copies
-the Luau scripts, and writes the payload to `build\payload` before updating
-`release`. `release` is updated only after requested tests pass; unchanged
-files are not rewritten. `-TestNative` runs the native suite. To build without
-tests:
+The build compiles `src\native\launcher.cpp`, embeds `src\adapters\*.ini` and
+the documented config template, copies the Luau scripts and default config,
+and writes `build\payload` before updating `release`. `release` is updated
+only after requested tests pass; unchanged files are not rewritten.
+`-TestNative` runs the native suite. To build without tests:
 
 ```powershell
 .\scripts\build.ps1 -ViseSdkPath 'C:\path\to\VISE\sdk\include'
@@ -41,28 +41,31 @@ To run the full project build and validation with VISE, first build VISE's
 offline test host from its source tree:
 
 ```powershell
-cmake -S VISE -B C:\vtb -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON `
-    -DVISE_BUILD_LUAU_PLUGIN=ON -DVISE_BUILD_MENU_PLUGIN=OFF -DBUILD_TESTING=OFF
-cmake --build C:\vtb --config Release --target vise_mod_test
+cmake -S VISE -B C:\vtb -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=OFF `
+    -DVISE_BUILD_LUAU_PLUGIN=ON -DVISE_BUILD_MENU_PLUGIN=OFF `
+    -DVISE_ENABLE_IMGUI_OVERLAY=OFF -DBUILD_TESTING=OFF
+cmake --build C:\vtb --config Release --target vise_mod_test vise_luau_plugin vise_offline_core vise_compat_common
 ```
 
-Then run the project build with the VISE source, build, released Luau plugin,
-and runner folder:
+Then run the project build with the VISE source and build folders, the Luau
+plugin built above, and a runner folder (an empty fixture is sufficient):
 
 ```powershell
 .\scripts\build.ps1 -ViseSdkPath 'C:\path\to\VISE\sdk\include' -TestNative `
     -ViseSource 'C:\path\to\VISE' -ViseBuild 'C:\vtb' `
-    -ViseLuauPlugin 'C:\path\to\vise-luau.asi' `
+    -ViseLuauPlugin 'C:\vtb\plugins\luau\Release\vise-luau.asi' `
     -RunnerRoot 'C:\path\to\runner'
 ```
 
-The runner is read-only. The end-to-end test copies its mod configs into
-`build\native\e2e` and changes those copies, not the installed files. Use a
-runner with the mods you want covered; absent mods are reported as not installed.
-The runtime loads the real script in VISE's released Luau plugin; end-to-end
-tests also exercise VISE's native Settings Pages. They do not cover the game's
-actual menu drawing, the live VISE Menu, or whether a mod applies a change.
-The standalone registry suite is separate:
+The end-to-end suite requires `-ViseSource`, `-ViseBuild`, `-ViseLuauPlugin`,
+and `-RunnerRoot` together; `-ViseBuild` also runs the Luau runtime tests.
+The runner is read-only: end-to-end tests copy its mod configs into
+`build\native\e2e` and edit only those copies. Use a runner with mods you want
+covered; absent mods are reported, and an empty runner fixture is supported.
+The runtime tests load the real script in VISE's Luau plugin; end-to-end
+tests also exercise VISE's native Settings Pages. They do not cover the
+game's actual menu drawing, the live VISE Menu, or whether a mod applies a
+change. The standalone registry suite is separate:
 
 ```powershell
 luau tests\registry.spec.luau
@@ -74,8 +77,9 @@ To check the local package manifest and payload hashes:
 .\scripts\vmod.ps1 -Payload release -Check
 ```
 
-The validator checks metadata and SHA-256 hashes. `-SkipNative` keeps an
-existing bridge in the manifest when present.
+The validator checks metadata and SHA-256 hashes for all packaged files,
+including the shipped config and license. `-SkipNative` keeps an existing bridge in the
+manifest when present; it does not compile native changes.
 
 ## Continuous integration
 
@@ -88,7 +92,7 @@ synthetic mods; no game or deployed mod directory is required.
 
 The job validates the packaged manifest and hashes, then uploads `release/`
 as a seven-day `UniversalSettings` artifact. It does not deploy or publish a
-GitHub release.
+GitHub release. See [the workflow](.github/workflows/ci.yml) for exact flags.
 
 ## Architecture
 
@@ -97,11 +101,12 @@ GitHub release.
 | `src\native\launcher.cpp` | Plugin lifecycle, pause entries, adapter discovery, file saves, VISE Menu pipe, and reloads. |
 | `src\native\ini_adapter.hpp` | Adapter manifest parsing, config reads/writes, generic discovery, and registration payloads. |
 | `src\native\settings_page.hpp` | Native GTA VI page, tab and row layout, slider synchronization, and change polling. |
-| `src\native\controller.hpp` | Trigger polling and repeat handling for controller coarse adjustment. |
-| `src\native\own_config.hpp` | Universal Settings' own config and its generated example. |
+| `src\native\controller.hpp` | Controller trigger polling and repeat handling. |
+| `src\native\own_config.hpp` | Universal Settings' own config, embedded documentation, and generated example. |
 | `src\native\vise_menu_pipe.hpp` | VISE Menu's local control pipe and event handling. |
-| `src\native\json.hpp` | Lightweight JSON parsing and serialization for native event payloads. |
+| `src\native\json.hpp` | Lightweight JSON event-payload reader. |
 | `src\adapters` | Built-in adapter manifests, embedded during the native build. |
+| `src\config\UniversalSettings.ini` | Documented default config copied to the release and embedded for first-run generation and upgrades to older configs. |
 | `src\scripts\universal_settings.luau` | Event entry points and coordination between the registry, native bridge, and VISE Menu. |
 | `src\scripts\lib` | Registry, batching, storage, native provider fallback, and VISE Menu helpers. |
 | `tests` | Native C++ tests, standalone Luau registry tests, VISE runtime tests, and end-to-end tests. |
@@ -149,19 +154,29 @@ The root [vmod.json](vmod.json) is the version and metadata source of truth.
 The native plugin and packaged manifest use it. The local `release` folder
 contains:
 
-- `plugins\universal_settings_bridge.asi`: native Settings Pages, adapters,
+- `plugins\UniversalSettings.asi`: native Settings Pages, adapters,
   config-file handling, and VISE Menu discovery.
-- `scripts`: the Luau registry and event protocol. Both the bridge and scripts
-  are needed.
-- `vmod.json`: packaged metadata and SHA-256 hashes for the plugin and scripts.
+- `plugins\UniversalSettings.ini`: default config, included in the release.
+- `scripts`: the Luau entry, modules, and event protocol. Both the bridge and
+  scripts are needed.
+- `vmod.json`: packaged metadata and SHA-256 hashes for all payload files.
+- `LICENSE`: the GNU General Public License v3.0 only, included with each payload.
 
 Builds are local only. Deployment is handled externally; do not copy output
 to a game or runner. See [AGENTS.md](AGENTS.md#deployment) for the repository
 rule. After an external update, restart the game and open
 **Pause > VISE Plugins**.
 
-The bridge keeps the fixed filename `universal_settings_bridge.asi`; its
+The bridge keeps the fixed filename `UniversalSettings.asi`; its
 version is in the manifest and native plugin metadata. The current manifest
 validator accepts two to four numeric components, not SemVer prerelease
 suffixes such as `-rc.1`. Keep that tooling constraint in mind when planning
 a prerelease; do not silently change the VISE manifest format.
+
+To prepare a GitHub release asset after validation, archive the contents of
+`release` (not the enclosing folder), so `vmod.json` is at the archive root:
+
+```powershell
+$payload = @(Get-ChildItem -LiteralPath release | ForEach-Object { $_.FullName })
+Compress-Archive -LiteralPath $payload -DestinationPath build\UniversalSettings-1.0.0.zip -Force
+```

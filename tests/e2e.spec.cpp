@@ -7,6 +7,7 @@
 #include "adapters.generated.hpp"
 
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,8 @@ std::vector<std::string> trouble;
 int checks = 0;
 std::atomic<int> mystery_loads{0};
 std::atomic<int> active_logs{0}, unavailable_logs{0}, mismatch_logs{0};
+std::atomic<int> menu_actions{0};
+std::atomic<int> paused_adapter_logs{0}, adapter_logs{0};
 
 void expect(bool ok, const std::string& message) {
     ++checks;
@@ -38,7 +41,11 @@ void expect(bool ok, const std::string& message) {
 void sink(void*, vise_log_level_t level, vise_str_view_t message) noexcept {
     const std::string text(message.data, message.len);
     if (text.find("mystery: loaded") != std::string::npos) ++mystery_loads;
+    if (text.find("menu action fixture: opened") != std::string::npos) ++menu_actions;
     if (text.find("universal_settings: active adapters:") != std::string::npos) ++active_logs;
+    if (text.find("universal_settings: active adapters:") != std::string::npos) ++adapter_logs;
+    if (text.find("universal_settings: active adapters:") != std::string::npos && text.find("Paused Custom") != std::string::npos)
+        ++paused_adapter_logs;
     if (text.find("universal_settings: adapter versions unavailable") != std::string::npos &&
         text.find("Mystery Mod") != std::string::npos) ++unavailable_logs;
     if (text.find("universal_settings: adapter version mismatches:") != std::string::npos &&
@@ -68,6 +75,17 @@ std::string words(uint32_t hash) {
     for (const auto& [key, text] : game().settings_page_texts) if (key == hash) return text;
     return {};
 }
+std::string dynamic_words(uint32_t hash) {
+    const auto entry = vise::core::game_ui_text_lookup_entry(hash);
+    if (!entry) return {};
+    const auto vtable = *static_cast<void***>(entry);
+    const auto get = reinterpret_cast<bool (*)(void*, int, void*)>(vtable[1]);
+    std::array<unsigned char, 0x20> record{};
+    if (!get || !get(entry, 0, record.data())) return {};
+    const char* text = nullptr;
+    std::memcpy(&text, record.data() + 0x18, sizeof(text));
+    return text ? text : "";
+}
 
 // A row as the player sees it.
 struct Seen { size_t slot; std::string tab, section, label; uint32_t kind; };
@@ -83,12 +101,13 @@ std::vector<Seen> screen() {
     }
     return out;
 }
-std::optional<Seen> find(const std::string& mod, const std::string& label) {
+std::optional<Seen> find(const std::string& mod, const std::string& label, const std::string& category = {}) {
     std::string title;
     for (const auto& page : game().settings_pages) if (page.active && (!opened || page.id == opened)) title = page.title;
     for (const auto& row : screen())
         if ((title == mod || row.section.rfind(mod, 0) == 0 || row.tab == mod || row.tab.rfind(mod + " (", 0) == 0 ||
-             (row.tab.size() >= 5 && mod.rfind(row.tab, 0) == 0)) && row.label == label) return row;
+             (row.tab.size() >= 5 && mod.rfind(row.tab, 0) == 0)) && row.label == label &&
+            (category.empty() || row.section == category || row.section.rfind(category + " (", 0) == 0)) return row;
     return std::nullopt;
 }
 double value(const Seen& row) {
@@ -174,7 +193,7 @@ int main(int argc, char** argv) {
     }
     fs::create_directories(root / "plugins");
     fs::copy(argv[3], root / "scripts", fs::copy_options::recursive);
-    fs::copy_file(argv[2], root / "plugins" / "universal_settings_bridge.asi");
+    fs::copy_file(argv[2], root / "plugins" / "UniversalSettings.asi");
 
     std::map<std::string, std::pair<ini::Mod, fs::path>> installed;
     std::map<std::string, std::string> originals;
@@ -205,6 +224,9 @@ int main(int argc, char** argv) {
                 if (item.section != section) { section = item.section; config += "\n[" + section + "]\n"; }
                 config += item.key + " = " + item.preset + "\n";
             }
+            config += "\n[catalog]\n";
+            for (int index = 0; index < 150; ++index)
+                config += "; Range 0 to 100\ncatalog_" + std::to_string(index) + " = 1\n";
             const auto staged = staging / "plugins/pandamart.ini";
             const auto copy = root / "plugins/pandamart.ini";
             spill(staged, config);
@@ -219,12 +241,16 @@ int main(int argc, char** argv) {
     spill(root / "plugins/MysteryMod.asi", "");
     spill(root / "plugins/MysteryMod.ini", "[Main]\r\n; Label: Cool Thing\r\n; Description: Keep this comment\r\n; Default: false\r\nCoolThing = \"Yes\" ; keep me\r\nAmount = 1\r\n");
     spill(root / "scripts/MysteryMod.luau", "vise.log(\"mystery: loaded\")\n");
+    spill(root / "scripts/menu_action_fixture.luau",
+        "vise.events.on(\"fixture:open_menu\", function(p) if p.mod_id == \"menu_action\" then vise.log(\"menu action fixture: opened\") end end)\n"
+        "local function register() vise.events.emit(\"universal_settings:register\", { protocol=1, mod={id=\"menu_action\",name=\"Action Fixture\",menu_event=\"fixture:open_menu\"}, settings={} }) end\n"
+        "vise.events.on(\"universal_settings:discover\", register)\nregister()\n");
     spill(root / "plugins/orphan.ini", "Lost = true\n");
     spill(root / "vise_core.dll", "");
     spill(root / "vise.ini", "[vise]\nauto_skip_intro=false\n");
     spill(root / "plugins/vise.asi", "");
     spill(root / "plugins/vise.ini", "[vise]\nsetting=true\n");
-    spill(root / "plugins/universal_settings.ini", "[mod]\nid=versioned\nname=Versioned\nfile={dir}/versioned.ini\n"
+    spill(root / "plugins/UniversalSettings.ini", "[mod]\nid=versioned\nname=Versioned\nfile={dir}/versioned.ini\n"
           "requires={dir}/versioned.asi\nmod_version=0.0.1\n[switch]\nkey=Enabled\nlabel=Enabled\ndefault=1\n"
           "[switch]\nkey=Amount\nlabel=Amount\ntype=integer\nmin=0\nmax=10\nstep=5\nfine_step=1\ndefault=0\n"
           "[switch]\nkey=Floor\nlabel=Floor\ntype=integer\nmin=0\nmax=10\nstep=1\ndefault=0\n"
@@ -245,7 +271,7 @@ int main(int argc, char** argv) {
 
     Core core(&sink);
     core.set_pause_menu_enabled(true);
-    ::OfflineModule bridge_module(root / "plugins/universal_settings_bridge.asi"), luau_module{fs::path(argv[1])};
+    ::OfflineModule bridge_module(root / "plugins/UniversalSettings.asi"), luau_module{fs::path(argv[1])};
     Core::Plugin bridge(core), luau(core);
     const auto bridge_start = vise::offline::start_offline_plugin(bridge_module, bridge);
     expect(bridge_start.error == vise::offline::PluginLoadError::none, "the bridge did not start: " + bridge_start.message);
@@ -264,9 +290,10 @@ int main(int argc, char** argv) {
     expect(mystery_loads >= 1, "the matching script did not load initially");
     expect(active_logs == 1 && unavailable_logs == 1 && mismatch_logs == 1,
            "active adapters, unavailable versions, and mismatches were not logged once each");
-    const auto own_config = slurp(root / "plugins/universal_settings.ini");
+    const auto own_config = slurp(root / "plugins/UniversalSettings.ini");
     expect(own_config.find("discover_vise_menu = true") != std::string::npos &&
-           own_config.find("controller_coarse = true") != std::string::npos,
+           own_config.find("controller_coarse = true") != std::string::npos &&
+           own_config.find("controller_step_toggle") == std::string::npos,
            "Universal Settings did not create its own config with defaults");
 
     expect(core.pause_entry_count() > 1, "individual mods are missing from VISE Plugins");
@@ -279,6 +306,8 @@ int main(int argc, char** argv) {
     }
     expect(!menu.contains("Mod Settings"), "the Mod Settings backup page is still registered");
     expect(menu.contains("Universal Settings") && menu.contains("Mystery Mod"), "Universal Settings or a discovered mod has no individual entry");
+    expect(menu.contains("PandaMart"), "PandaMart did not register a native entry");
+    expect(menu.contains("Action Fixture"), "a cooperating mod with only a menu action had no native entry");
     expect(menu.size() == core.pause_entry_count(), "an entry did not open its own native page");
     if (installed.contains("gta6_custom_radio")) expect(!menu.contains("GTA6 Custom Radio"),
            "Custom Radio's own native/root pause menu was duplicated");
@@ -300,6 +329,20 @@ int main(int argc, char** argv) {
     select("Universal Settings");
     expect(find("Universal Settings", "Discover VISE Menu switches").has_value(), "our own switch is missing");
     expect(!menu.contains("VISE"), "VISE's own settings were added");
+    select("Action Fixture");
+    const auto action = find("Action Fixture", "Open Mod Menu");
+    expect(action.has_value() && action->kind == VISE_SETTINGS_ROW_ACTION &&
+           words(game().settings_page_rows[action->slot].help_hash) == "Opens this mod's own menu.",
+           "the cooperating menu event was not shown as a native action");
+    for (int count = 1; count <= 2; ++count) {
+        { std::lock_guard<std::mutex> lock(game().settings_pages_mutex);
+          game().settings_page_rows[action->slot].action_count = count;
+          game().settings_page_rows[action->slot].changed = true; }
+        run(0.2);
+        expect(menu_actions == count, "a native menu action did not emit its event exactly once");
+        run(0.2);
+        expect(menu_actions == count, "an unchanged native action was emitted again");
+    }
     select("Mystery Mod");
     const auto mystery_row = find("Mystery Mod", "Cool Thing");
     expect(mystery_row.has_value() && !find("Mystery Mod", "Amount") && game().settings_page_rows[mystery_row->slot].int_default == 0 &&
@@ -415,6 +458,7 @@ int main(int argc, char** argv) {
     select("Universal Settings");
     expect(screen().size() >= 2 && screen().size() <= 3 && find("Universal Settings", "Discover VISE Menu switches").has_value() &&
            (screen().size() == 2 || find("Universal Settings", "Automatic config discovery").has_value()) &&
+           !find("Universal Settings", "Controller Y step toggle") &&
            find("Universal Settings", "Controller L2/R2 coarse adjustment").has_value(),
            "another mod leaked onto our own page or a Universal Settings control is missing");
     // From here on the page is open and the game paused: no ticks, as in the game.
@@ -428,6 +472,17 @@ int main(int argc, char** argv) {
         }
     });
     const auto until = [](const auto& done) { for (int i = 0; i < 2000; ++i) { if (done()) return true; Sleep(5); } return false; };
+    select("Universal Settings");
+    const auto paused_adapter = root / "plugins/universal_settings/adapters/paused.ini";
+    spill(root / "plugins/paused.ini", "Enabled=true\n");
+    spill(paused_adapter, "[mod]\nid=paused_custom\nname=Paused Custom\nfile={dir}/paused.ini\n"
+        "[switch]\nkey=Enabled\nlabel=Enabled\ndefault=1\n");
+    expect(until([&] { return paused_adapter_logs.load() > 0; }), "player-managed adapters were not detected while the native page was paused");
+    run(0.2);
+    const auto previous_adapter_logs = adapter_logs.load();
+    fs::remove(paused_adapter);
+    expect(until([&] { return adapter_logs.load() > previous_adapter_logs; }), "player-managed adapter removal was not detected while paused");
+    run(0.2);
     for (const auto& [id, entry] : installed) {
         const auto& [mod, file] = entry;
         if (mod.owns_pause_entry) continue;
@@ -443,10 +498,17 @@ int main(int argc, char** argv) {
         expect(rows.size() == static_cast<size_t>(expected), mod.name + ": some settings are missing");
         for (const auto& row : rows) {
             const auto name = mod.name + ": " + row.item->label;
-            const auto label = row.item->display_factor != 1 ? row.item->label + " (x" + ini::shortest(row.item->display_factor) + ")" : row.item->label;
-            const auto seen = find(mod.name, label);
+            const auto label = row.item->display_factor != 1 ? row.item->label +
+                (row.item->format == "dollars" && row.item->display_factor == 1000 ? " ($1K)" :
+                 " (x" + ini::shortest(row.item->display_factor) + ")") : row.item->label;
+            const auto seen = find(mod.name, label, ini::section_title(row.category));
             expect(seen.has_value(), name + " is not on the page");
             const auto& item = *row.item;
+            if (item.format == "dollars") {
+                const auto help = words(game().settings_page_rows[seen->slot].help_hash);
+                expect(help.find("Current: " + universal::page::dollar_amount(std::strtod(row.value.c_str(), nullptr))) != std::string::npos,
+                       name + ": exact dollar amount is missing from slider help");
+            }
             const auto start = slurp(file);
             const auto number = [&](const std::string& shown) -> double {
                 if (item.kind == ini::Kind::toggle) return shown == "true";
@@ -508,6 +570,14 @@ int main(int argc, char** argv) {
                        ", open " + std::to_string(is_open) + ", active " + std::to_string(game().settings_page_active_id) +
                        "/" + std::to_string(active.load()) + ", opened " + std::to_string(opened) +
                        ", rows " + std::to_string(current.size()) + "/" + std::to_string(rows.size()) + ", mismatch " + mismatch + ")");
+            }
+            if (item.format == "dollars") {
+                expect(until([&] {
+                    const auto& native = game().settings_page_rows[seen->slot];
+                    return native.dynamic_help_hash != 0 && native.help_hash == native.dynamic_help_hash &&
+                        dynamic_words(native.help_hash).find("Current: " + universal::page::dollar_amount(after)) != std::string::npos;
+                }),
+                       name + ": slider help did not update to the exact changed dollar amount");
             }
             click(*seen, click_value(before));
             if (original.empty()) { expect(until([&] { return in_file(before); }), name + " was not restored"); fs::remove(file); }
@@ -629,6 +699,88 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 300 && pipe.toggles < 2; ++i) { run(0.05); Sleep(10); }
         expect(pipe.toggles == 2 && !pipe.on, "the switch did not reach VISE Menu after resuming");
     } else std::printf("  (VISE Menu's control pipe is in use by a running game: discovery not tested)\n");
+
+    const auto entry_for = [&](const std::string& name) {
+        for (uint32_t id = 1; id <= 256; ++id) {
+            opened = 0;
+            if (!core.dispatch_pause_select_row(id) || !opened) continue;
+            for (const auto& page : game().settings_pages) if (page.active && page.id == opened && page.title == name) return id;
+        }
+        return 0u;
+    };
+    const auto close_page = [&] {
+        { std::lock_guard<std::mutex> lock(game().settings_pages_mutex);
+          game().settings_page_active_id = 0; game().settings_page_active_screen = nullptr; }
+        Sleep(3100);
+    };
+    const auto adapter = root / "plugins/universal_settings/adapters/dynamic.ini";
+    const auto manifest = [&](const std::string& label) {
+        return "[mod]\nid=dynamic_custom\nname=Dynamic Custom\nfile={dir}/dynamic.ini\nmenu_event=fixture:dynamic_menu\n"
+               "[switch]\nkey=Enabled\nlabel=" + label + "\ndefault=1\n";
+    };
+    spill(root / "plugins/dynamic.ini", "Enabled=true\n");
+    spill(adapter, manifest("Enabled"));
+    run(3);
+    expect(entry_for("Dynamic Custom") != 0 && find("Dynamic Custom", "Enabled").has_value() &&
+           find("Dynamic Custom", "Open Mod Menu").has_value(),
+           "adding a player-managed adapter did not create its native entry");
+    close_page();
+    spill(adapter, manifest("Edited"));
+    run(3);
+    expect(entry_for("Dynamic Custom") != 0 && find("Dynamic Custom", "Edited").has_value() &&
+           !find("Dynamic Custom", "Enabled"), "editing a player-managed adapter did not replace its native setting");
+    close_page();
+    fs::remove(adapter);
+    run(3);
+    expect(entry_for("Dynamic Custom") == 0, "removing a player-managed adapter did not remove its native entry");
+
+    spill(root / "plugins/binding.ini", "[Controls]\nOther=keep ; untouched\n");
+    spill(root / "plugins/universal_settings/adapters/binding.ini",
+        "[mod]\nid=binding_fixture\nname=Binding Fixture\nfile={dir}/binding.ini\n"
+        "[switch]\nsection=Controls\nkey=Hotkey\nlabel=Hotkey\ntype=list\noptions=keys\nbinding_block=blocked\ndefault=J\n");
+    run(3);
+    expect(entry_for("Binding Fixture") != 0, "a missing binding did not get a native entry");
+    const auto binding = find("Binding Fixture", "Hotkey");
+    expect(binding.has_value(), "a missing binding was not shown");
+    const auto& binding_row = game().settings_page_rows[binding->slot];
+    const auto binding_current = game().settings_page_int_values[binding->slot];
+    expect(binding_current != binding_row.int_default &&
+           words(binding_row.option_hashes[binding_current - binding_row.list_base]) == "Missing (restore default)" &&
+           words(binding_row.option_hashes[binding_row.int_default - binding_row.list_base]) == "J",
+           "a missing binding was indistinguishable from its default in the native choice");
+    std::vector<unsigned char> binding_screen(0x1240);
+    uint32_t binding_tab = 0;
+    for (const auto& tab : game().settings_tabs) if (tab.active && tab.page_id == opened) { binding_tab = tab.tab_key; break; }
+    std::memcpy(binding_screen.data() + 0x1234, &binding_tab, sizeof(binding_tab));
+    { std::lock_guard<std::mutex> lock(game().settings_pages_mutex);
+      game().settings_page_active_id = opened; game().settings_page_active_screen = binding_screen.data();
+      game().settings_page_active_last_ms = now_ms(); }
+    vise::core::game_ui_settings_restore_all(binding_screen.data());
+    expect(until([&] { return slurp(root / "plugins/binding.ini").find("Hotkey = J") != std::string::npos; }),
+           "native Restore All did not restore a missing binding");
+    expect(slurp(root / "plugins/binding.ini").find("Other=keep ; untouched") != std::string::npos,
+           "restoring a missing binding changed unrelated config");
+    game().settings_page_active_screen = nullptr;
+
+    select("Universal Settings");
+    expect(!find("Universal Settings", "Controller Y step toggle"), "the removed Y control is still on Universal Settings");
+    select("PandaMart");
+    const auto panda_price = find("PandaMart", "Leonida Keys Trailer price ($1K)");
+    expect(panda_price.has_value(), "PandaMart's price is missing");
+    const auto panda_help = words(game().settings_page_rows[panda_price->slot].help_hash);
+    expect(panda_help.find("~INPUT_FRONTEND_Y~") == std::string::npos &&
+           panda_help.find("~n~~n~~INPUT_FRONTEND_LT~") != std::string::npos &&
+           panda_help.find("~INPUT_FRONTEND_RT~") != std::string::npos && panda_help.find('\n') == std::string::npos,
+           "PandaMart did not show only the trigger icons in native bottom help");
+    click(*panda_price, 50);
+    expect(until([&] { return slurp(root / "plugins/pandamart.ini").find("leonida_keys_trailer = 50000") != std::string::npos; }),
+           "PandaMart did not preserve its normal $5,000 stock movement");
+    expect(until([&] {
+        const auto help = dynamic_words(game().settings_page_rows[panda_price->slot].help_hash);
+        return help.find("Current: $50,000.") != std::string::npos && help.find("~INPUT_FRONTEND_LT~") != std::string::npos &&
+            help.find('\n') == std::string::npos;
+    }),
+           "live native help did not preserve the controller line-break token");
 
     luau.stop();
     bridge.stop();

@@ -117,6 +117,13 @@ void layouts() {
     const std::vector<Tab> named_groups{{{&grouped_names, 0, 1}}, {{&grouped_names, 1, 2}}, {{&grouped_names, 2, 3}}};
     expect(tab_labels(grouped_names, named_groups) == std::vector<std::string>({"General", "Shape", "Advanced"}),
            "Simple/Advanced prefixes were not simplified in tab names");
+    Mod category_tabs; category_tabs.category_tabs = true; category_tabs.rows.resize(6);
+    for (size_t i = 0; i < category_tabs.rows.size(); ++i) {
+        category_tabs.rows[i].category = "Tab " + std::to_string(i);
+        category_tabs.rows[i].category_id = std::to_string(i);
+    }
+    expect(layout(category_tabs).size() == 6 && tab_labels(category_tabs, layout(category_tabs))[5] == "Tab 5",
+           "explicit categories did not create separate native tabs");
 }
 
 void modifiers() {
@@ -124,6 +131,10 @@ void modifiers() {
            universal::controller::sdl_triggers(16384, -1).right == 0 &&
            universal::controller::xinput_triggers(0, 255).right == 1,
            "SDL3 or XInput trigger normalization was wrong");
+    universal::controller::Triggers merged;
+    universal::controller::choose(merged, universal::controller::sdl_triggers(100, 0));
+    universal::controller::choose(merged, universal::controller::xinput_triggers(255, 0));
+    expect(merged.left == 1, "a stronger backend did not replace a weaker trigger");
     universal::controller::Repeater light;
     expect(light.step(0.2f, 0, 1000, 1) == -1 && light.step(0.15f, 0, 1010, 1) == 0 &&
            light.step(0.15f, 0, 1260, 1) == -1 && light.step(0, 0, 1270, 1) == 0 &&
@@ -132,6 +143,10 @@ void modifiers() {
     static uint32_t next = 0;
     static std::map<uint32_t, float> steps;
     static std::map<uint32_t, float> values;
+    static std::map<uint32_t, std::string> helps;
+    static std::map<uint32_t, std::vector<std::string>> help_calls;
+    static std::map<uint32_t, bool> changed;
+    static std::map<uint32_t, uint32_t> kinds;
     static uint32_t focused = 0;
     static int32_t open = 0;
     vise_gameui_api_v1 api{};
@@ -141,7 +156,8 @@ void modifiers() {
     api.settings_page_tab_add = [](void*, uint32_t, const char*, uint32_t* out) { *out = 1; return VISE_OK; };
     api.settings_page_section_add = [](void*, uint32_t, const char*, uint32_t* out) { *out = 1; return VISE_OK; };
     api.settings_page_row_add = [](void*, uint32_t, const vise_gameui_settings_row_desc_v1* desc, uint32_t* out) {
-        *out = ++next; steps[*out] = desc->float_step; values[*out] = desc->float_value; return VISE_OK;
+        *out = ++next; steps[*out] = desc->float_step; values[*out] = desc->float_value;
+        helps[*out] = desc->help ? desc->help : ""; kinds[*out] = desc->kind; return VISE_OK;
     };
     api.settings_page_row_set_range = [](void*, uint32_t row, int32_t, int32_t, int32_t, float, float, float step) {
         steps[row] = step; return VISE_OK;
@@ -149,6 +165,12 @@ void modifiers() {
     api.settings_page_is_open = [](void*, uint32_t, int32_t* out) { *out = open; return VISE_OK; };
     api.settings_page_get_focused_row = [](void*, uint32_t, uint32_t* row) { *row = focused; return VISE_OK; };
     api.settings_page_row_set_float = [](void*, uint32_t row, float value) { values[row] = value; return VISE_OK; };
+    api.settings_page_row_set_help = [](void*, uint32_t row, const char* help) {
+        helps[row] = help; help_calls[row].push_back(help); return VISE_OK;
+    };
+    api.settings_page_row_poll = [](void*, uint32_t row, int32_t* whole, float* real, int32_t* dirty) {
+        *whole = static_cast<int32_t>(values[row]); *real = values[row]; *dirty = changed[row] ? 1 : 0; changed[row] = false; return VISE_OK;
+    };
     universal::page::Page modifier_page;
     modifier_page.connect(api);
     universal::json::Value body;
@@ -178,15 +200,15 @@ void modifiers() {
     expect(!state.controller_fine.load(), "the controller opt-in did not disable polling");
     focused = 1;
     const auto first = modifier_page.controller(0, 1, 1000);
-    expect(first.has_value() && first->setting == "amount" && first->value == "0.5" &&
-           values[1] == 0.5f && values[2] == 0.5f, "R2 did not apply one coarse step to both slider rows");
+    expect(first.has_value() && first->setting == "amount" && first->value == "0.2" &&
+           values[1] == 0.2f && values[2] == 0.2f, "R2 did not apply one coarse step to both slider rows");
     expect(!modifier_page.controller(0, 1, 1100).has_value(), "holding R2 repeated too soon");
     const auto repeat = modifier_page.controller(0, 1, 1400);
-    expect(repeat.has_value() && repeat->value == "1", "holding R2 did not repeat at the intended interval");
+    expect(repeat.has_value() && repeat->value == "0.4", "holding R2 did not repeat at the intended interval");
     expect(!modifier_page.controller(1, 1, 1500).has_value(), "pressing both triggers did not cancel adjustment");
     expect(!modifier_page.controller(0, 0, 1600).has_value(), "releasing triggers changed the value");
     const auto left = modifier_page.controller(1, 0, 1700);
-    expect(left.has_value() && left->value == "0.5", "L2 did not decrease by the coarse step");
+    expect(left.has_value() && left->value == "0.2", "L2 did not decrease by the coarse step");
     focused = 2;
     expect(!modifier_page.controller(1, 0, 1800).has_value(), "holding a trigger across a focus change adjusted another row");
     focused = 3;
@@ -197,6 +219,83 @@ void modifiers() {
     const auto sink_zero = modifier_page.controller(1, 0, 2200);
     expect(sink_zero.has_value() && sink_zero->value == "0" && values[3] == 0 && values[4] == 0,
            "coarse decreases left floating-point residue at the slider minimum");
+
+    next = 0; steps.clear(); values.clear(); helps.clear(); help_calls.clear(); focused = 1;
+    expect(universal::page::format_help("One. Two; three. e.g. Next") == "One.~n~Two;~n~three. e.g. Next" &&
+           universal::page::format_help("Already~n~split. Next") == "Already~n~split.~n~Next",
+           "general help formatting did not preserve tokens and split sentences safely");
+    expect(universal::page::bounded_help("hello ~INPUT_FRONTEND_RT~ world", 20).find("~INPUT_") == std::string::npos,
+           "help truncation split a native button token");
+    universal::page::Page prompts_page;
+    prompts_page.connect(api);
+    body = {};
+    expect(universal::json::Reader("{\"id\":\"prompts\",\"name\":\"Prompts\",\"index\":1,\"total\":1,\"rows\":["
+        "{\"id\":\"generic\",\"label\":\"Generic\",\"help\":\"Description\",\"type\":\"integer\",\"value\":13,\"default\":0,\"min\":0,\"max\":100,\"step\":1},"
+        "{\"id\":\"explicit\",\"label\":\"Explicit\",\"type\":\"integer\",\"value\":0,\"default\":0,\"min\":0,\"max\":100,\"step\":5,\"fine_step\":1},"
+        "{\"id\":\"switch\",\"label\":\"Switch\",\"help\":\"Switch description\",\"type\":\"boolean\",\"value\":true,\"default\":false}]}").read(body) &&
+        prompts_page.receive(body) && prompts_page.sync(note) == VISE_OK,
+        "controller prompt fixture did not register");
+    expect(kinds[1] == VISE_SETTINGS_ROW_INT &&
+           helps[1] == "Description~n~~n~~INPUT_FRONTEND_LT~ -10 | ~INPUT_FRONTEND_RT~ +10.",
+           "the native row did not show only the trigger prompts");
+    expect(steps[1] == 1 && values[1] == 13, "generic integer sliders did not preserve their value");
+    expect(helps[2].find("~INPUT_FRONTEND_LT~ -20 | ~INPUT_FRONTEND_RT~ +20") == 0 &&
+           helps[3].find("~INPUT_FRONTEND_LT~") != std::string::npos &&
+           helps[4] == "Switch description",
+           "trigger prompts appeared on the wrong rows");
+    prompts_page.enable_controller_coarse(false);
+    Sleep(75); prompts_page.poll();
+    expect(helps[1] == "Description", "disabling coarse adjustment left trigger prompts behind");
+    prompts_page.enable_controller_coarse(true);
+    Sleep(75); prompts_page.poll();
+    expect(helps[1].find("~INPUT_FRONTEND_LT~") != std::string::npos,
+           "re-enabling coarse adjustment did not restore the trigger prompts");
+
+    next = 0; steps.clear(); values.clear(); helps.clear(); help_calls.clear(); changed.clear(); focused = 1;
+    universal::page::Page panda_page;
+    panda_page.connect(api);
+    body = {};
+    expect(universal::json::Reader("{\"id\":\"panda\",\"name\":\"Panda\",\"index\":1,\"total\":1,\"rows\":["
+        "{\"id\":\"price\",\"label\":\"Price\",\"help\":\"" + std::string(240, 'x') + "\",\"type\":\"integer\",\"format\":\"dollars\","
+        "\"display_factor\":1000,\"value\":45000,\"default\":45000,\"min\":0,\"max\":1000000,\"step\":5000,\"coarse_step\":500000}]}").read(body) &&
+        panda_page.receive(body) && panda_page.sync(note) == VISE_OK, "PandaMart step fixture did not register");
+    expect(helps[1].size() <= universal::page::max_help_bytes && helps[1].find("...") != std::string::npos &&
+           helps[1].find("Current: $45,000.") != std::string::npos &&
+           helps[1].find("~INPUT_FRONTEND_LT~ -500 | ~INPUT_FRONTEND_RT~ +500.") != std::string::npos,
+           "long help clipped a complete +500 trigger amount or the calculated current value");
+    const auto panda_change = panda_page.controller(0, 1, 1000);
+    expect(panda_change && panda_change->value == "545000" && helps[1].empty(),
+           "changing a focused scaled slider did not clear and refresh its calculated current help");
+    Sleep(75); panda_page.poll();
+    expect(helps[1].find("Current: $545,000.") != std::string::npos &&
+           helps[1].find("~INPUT_FRONTEND_RT~ +500.") != std::string::npos &&
+           helps[1].size() <= universal::page::max_help_bytes,
+           "live calculated help lost its current amount or clipped the trigger after a change");
+    next = 0; steps.clear(); values.clear(); helps.clear(); help_calls.clear(); changed.clear(); focused = 1;
+    universal::page::Page scaled_page;
+    scaled_page.connect(api);
+    body = {};
+    expect(universal::json::Reader("{\"id\":\"scaled\",\"name\":\"Scaled\",\"index\":1,\"total\":1,\"rows\":["
+        "{\"id\":\"amount\",\"label\":\"Amount\",\"type\":\"number\",\"display_factor\":10,\"value\":25,\"default\":25,\"min\":0,\"max\":100,\"step\":1,\"coarse_step\":10}]}").read(body) &&
+        scaled_page.receive(body) && scaled_page.sync(note) == VISE_OK &&
+        helps[1].find("Current: 25.") != std::string::npos, "non-dollar scaled values did not show their actual current value");
+    expect(scaled_page.controller(0, 1, 1000).has_value(), "a scaled non-dollar slider did not adjust");
+    Sleep(75); scaled_page.poll();
+    expect(helps[1].find("Current: 35.") != std::string::npos, "live help did not recalculate a non-dollar scaled value");
+    next = 0; steps.clear(); values.clear(); helps.clear(); help_calls.clear(); changed.clear(); focused = 1;
+    universal::page::Page capped_page;
+    capped_page.connect(api);
+    body = {};
+    expect(universal::json::Reader("{\"id\":\"capped\",\"name\":\"Capped\",\"index\":1,\"total\":1,\"rows\":["
+        "{\"id\":\"amount\",\"label\":\"Amount\",\"type\":\"integer\",\"value\":300,\"default\":300,\"min\":1,\"max\":65535,\"step\":1}]}").read(body) &&
+        capped_page.receive(body) && capped_page.sync(note) == VISE_OK &&
+        helps[1].find("~INPUT_FRONTEND_RT~ +4000.") != std::string::npos, "the full ammo range did not show its coarse step");
+    const auto cap_manifest = universal::ini::parse_manifest("[mod]\nid=capped\n[switch]\nkey=cap\ntype=integer\nmin=1\nmax=65535\ndefault=9999\n"
+        "[switch]\nkey=amount\ntype=integer\nmin=1\nmax=65535\nmax_from=cap\nstep=1\ndefault=300\n")[0];
+    expect(capped_page.ranges("capped", universal::ini::rows(cap_manifest, "cap=9999\namount=300\n")), "changing an ammo ceiling failed");
+    Sleep(75); capped_page.poll();
+    expect(helps[1].find("~INPUT_FRONTEND_RT~ +500.") != std::string::npos,
+           "a dependent range did not refresh its coarse prompt to 5% of the new range");
 }
 
 int main() {
@@ -205,13 +304,49 @@ int main() {
     namespace ini = universal::ini;
     universal::config::Values own_values;
     expect(universal::config::parse("[settings]\ndiscover_vise_menu=false\ncontroller_coarse=false\n", own_values) &&
-           !own_values.discovery && !own_values.controller, "Universal Settings' own config values were not read");
+           !own_values.discovery && !own_values.controller && own_values.discovery_mode == ini::Discovery::standard,
+           "Universal Settings' own config values were not read");
+    expect(universal::config::parse("[settings]\ndiscovery_mode=aggressive\n", own_values) &&
+           own_values.discovery_mode == ini::Discovery::aggressive &&
+           !universal::config::parse("[settings]\ndiscovery_mode=invalid\n", own_values),
+           "automatic discovery modes were not validated");
+    expect(universal::config::parse("[settings]\ncontroller_step_toggle=true\n", own_values) &&
+           universal::config::parse("[settings]\ncontroller_step_toggle=invalid\n", own_values),
+           "the removed Y opt-in was not safely ignored");
     own_values = {};
     expect(universal::config::parse("[settings]\ncontroller_fine=false\ncontroller_coarse=true\n", own_values) && own_values.controller,
            "the canonical controller config key did not take precedence over its legacy alias");
+    std::string shipped;
+    expect(ini::read("src/config/UniversalSettings.ini", shipped), "the shipped config was not found");
+    for (auto at = shipped.find("\r\n"); at != std::string::npos; at = shipped.find("\r\n", at)) shipped.erase(at, 1);
+    expect(shipped == universal::config::template_text &&
+           universal::config::parse(shipped, own_values) && own_values.discovery && own_values.controller &&
+           own_values.discovery_mode == ini::Discovery::standard && own_values.max_dollars == 2000000 &&
+           universal::config::documentation().find("Beside UniversalSettings.asi") != std::string::npos &&
+           universal::config::example().find("; [mod]") != std::string::npos &&
+           universal::config::example().find("; type=list") != std::string::npos,
+           "the shipped config, embedded documentation or defaults are out of sync");
+    const auto template_lines = ini::lines(shipped);
+    for (const auto& [key, comments] : universal::config::setting_documentation()) {
+        ini::Switch setting; setting.section = "settings"; setting.key = key;
+        const auto* line = ini::find(template_lines, setting);
+        expect(line && line->preceding == comments && comments.find('\n') != std::string::npos,
+               "shipped setting documentation was not adjacent to its key");
+    }
+    own_values = {}; own_values.discovery = false; own_values.controller = false;
+    own_values.discovery_mode = ini::Discovery::aggressive; own_values.max_dollars = 4000000;
+    const auto rendered = universal::config::render(own_values);
+    universal::config::Values rendered_values;
+    expect(universal::config::parse(rendered, rendered_values) && !rendered_values.discovery &&
+           !rendered_values.controller && rendered_values.discovery_mode == ini::Discovery::aggressive &&
+           rendered_values.max_dollars == 4000000 && rendered.find(universal::config::documentation_marker) == 0 &&
+           rendered.find("discovery_mode = aggressive") != std::string::npos &&
+           rendered.find("max_dollars = 4000000") != std::string::npos &&
+           rendered.find("; safe: boolean words only") != std::string::npos,
+           "rendering migrated config values damaged the documentation or defaults");
     const auto config_folder = std::filesystem::current_path() / "build/native/own-config-test";
     std::filesystem::create_directories(config_folder);
-    const auto canonical = config_folder / "universal_settings.ini";
+    const auto canonical = config_folder / "UniversalSettings.ini";
     const auto legacy = config_folder / "universal_settings_config.ini";
     { std::ofstream file(canonical); file << "[mod]\nid=custom\nname=Custom\n"; }
     { std::ofstream file(legacy); file << "[settings]\ndiscover_vise_menu=false\ncontroller_coarse=false\n"; }
@@ -223,11 +358,74 @@ int main() {
            merged.find("discover_vise_menu = false") != std::string::npos &&
            merged.find("controller_coarse = false") != std::string::npos,
            "merging own settings damaged custom adapters or lost legacy values");
+    { std::ofstream file(canonical); file << "[settings]\ndiscover_vise_menu = true\ncontroller_coarse = true\nmax_dollars = 2000000\n"; }
+    { std::ofstream file(legacy); file << "[settings]\ndiscover_vise_menu=false\ncontroller_coarse=false\ncontroller_step_toggle=true\nmax_dollars=4000000\n"; }
+    own_values = {};
+    expect(universal::config::load(canonical, own_values, legacy) && !own_values.discovery && !own_values.controller &&
+           own_values.max_dollars == 4000000 && ini::read(canonical, merged) &&
+           merged.find("controller_step_toggle") == std::string::npos &&
+           merged.find(universal::config::migration_marker) != std::string::npos,
+           "a pre-generated default config blocked legacy migration");
+    { std::ofstream file(canonical); file << "[settings]\ndiscover_vise_menu = true\ncontroller_coarse = true\nmax_dollars = 2000000\n"
+        << universal::config::migration_marker << "\n"; }
+    own_values = {};
+    expect(universal::config::load(canonical, own_values, legacy) && own_values.discovery && own_values.controller &&
+           own_values.max_dollars == 2000000, "legacy settings overrode a later explicit reset");
+    const auto lowercase = config_folder / "universal_settings.ini";
+    { std::ofstream file(lowercase); file << "[settings]\ndiscover_vise_menu=false\n"; }
+    { std::ofstream file(canonical); file << "[settings]\ndiscover_vise_menu=true\ncontroller_coarse=true\nmax_dollars=2000000\n"; }
+    own_values = {};
+    expect(universal::config::load(canonical, own_values, lowercase) && !own_values.discovery,
+           "the previous lowercase config was not migrated to UniversalSettings.ini");
+    const std::string original = "[settings]\r\ndiscover_vise_menu=true\r\ncontroller_coarse=true\r\n"
+        "controller_step_toggle=false\r\ndiscovery_mode=default\r\nmax_dollars=2000000\r\n\r\n[mod]\r\nid=custom\r\nname=Custom\r\n";
+    { std::ofstream file(canonical, std::ios::binary); file << "\xEF\xBB\xBF" << original; }
+    expect(universal::config::load(canonical, own_values) && ini::read(canonical, merged) &&
+           merged.rfind("\xEF\xBB\xBF", 0) == 0 && merged.find("[mod]\r\nid=custom\r\nname=Custom\r\n") != std::string::npos &&
+           merged.find("discover_vise_menu=true\r\n") != std::string::npos &&
+           merged.find("; safe: boolean words only; default: also 1/0 when adjacent comments identify both states.\r\n; aggressive: also boolean-looking 1/0 keys and numeric ranges in comments (or percent values).\r\n; Explicit adapters win; discover=0 opts a mod out. Default: default.\r\ndiscovery_mode=default\r\n") != std::string::npos &&
+           merged.find("\r\n; Example custom adapter:\r\n") != std::string::npos,
+           "adding config documentation damaged a custom adapter, BOM or CRLF line endings");
+    expect(universal::config::load(canonical, own_values) && ini::read(canonical, merged) &&
+           merged.find(universal::config::documentation_marker) == merged.rfind(universal::config::documentation_marker) &&
+           merged.find(universal::config::example_marker) == merged.rfind(universal::config::example_marker),
+           "config documentation or the example was duplicated on reload");
+    { std::ofstream file(canonical, std::ios::binary); file << "[settings]\n"
+        "; Paired (fine) rows stay fixed. Default: true.\ncontroller_coarse=true\n"
+        "; My custom note\ncontroller_step_toggle=false\n"; }
+    expect(universal::config::load(canonical, own_values) && ini::read(canonical, merged) &&
+           merged.find("stay fixed") == std::string::npos && merged.find("keep their fine step") != std::string::npos &&
+           merged.find("; My custom note") != std::string::npos && merged.find("controller_step_toggle=false") != std::string::npos,
+           "config documentation was not replaced without removing custom notes or an obsolete key");
+    { std::ofstream file(canonical, std::ios::binary); file <<
+        "; Universal Settings configuration\n; Location: <runner>/plugins/UniversalSettings.ini (beside UniversalSettings.asi).\n"
+        "; discover_vise_menu = true/false (default: true)\n; controller_coarse = true/false (default: true)\n"
+        "; My custom note\n\n[settings]\ndiscover_vise_menu=true\ncontroller_coarse=true\n"; }
+    expect(universal::config::load(canonical, own_values) && ini::read(canonical, merged) &&
+           merged.find("; discover_vise_menu = true/false (default: true)") == std::string::npos &&
+           merged.find("; controller_coarse = true/false (default: true)") == std::string::npos &&
+           merged.find("; My custom note") != std::string::npos &&
+           merged.find("; Disable the pipe itself in VISE Menu > Settings > Key Bindings. Default: true.\ndiscover_vise_menu=true") != std::string::npos,
+           "legacy top-level documentation was not moved beside settings without removing custom notes");
+    std::filesystem::remove(canonical);
+    { std::ofstream file(legacy); file << "[settings]\ndiscover_vise_menu=false\ncontroller_coarse=false\n"
+        "discovery_mode=aggressive\nmax_dollars=4000000\n"; }
+    own_values = {};
+    expect(universal::config::load(canonical, own_values, legacy) && !own_values.discovery && !own_values.controller &&
+           own_values.discovery_mode == ini::Discovery::aggressive && own_values.max_dollars == 4000000 &&
+           ini::read(canonical, merged) && merged.find("discovery_mode = aggressive") != std::string::npos &&
+           merged.find("max_dollars = 4000000") != std::string::npos &&
+           merged.find(universal::config::documentation_marker) == 0 &&
+           merged.find(universal::config::example_marker) != std::string::npos &&
+           merged.find(universal::config::migration_marker) != std::string::npos,
+           "a generated config did not retain migrated values and documentation");
     std::filesystem::remove(canonical);
     std::filesystem::remove(legacy);
+    std::filesystem::remove(lowercase);
     std::filesystem::remove(config_folder);
     expect(ini::valid_reload_plugin("safe.asi") && !ini::valid_reload_plugin("vise-luau.asi") &&
-           !ini::valid_reload_plugin("universal_settings_bridge.asi") && !ini::valid_reload_plugin("../other.asi") &&
+           !ini::valid_reload_plugin("UniversalSettings.asi") && !ini::valid_reload_plugin("universal_settings_bridge.asi") &&
+           !ini::valid_reload_plugin("../other.asi") &&
            !ini::valid_reload_plugin("") && reload_native("safe.asi") && !reload_native("bad.asi"),
            "native reload was not limited to an explicit safe filename");
     expect(ini::valid_reload_event("sample:reload") && !ini::valid_reload_event("universal_settings:reload") &&
@@ -235,6 +433,9 @@ int main() {
     const auto reload_manifest = ini::parse_manifest("[mod]\nid=sample\nrequires={dir}/safe.asi\nreload_plugin=1\nreload_event=sample:reload\n[switch]\nkey=x\n")[0];
     expect(reload_manifest.reload_plugin == "safe.asi" && reload_manifest.reload_event == "sample:reload",
            "the explicit reload target or event was not parsed");
+    const auto menu_manifest = ini::parse_manifest("[mod]\nid=sample\nmenu_event=sample:menu\n[switch]\nkey=x\n")[0];
+    expect(menu_manifest.menu_event == "sample:menu" && ini::registration(menu_manifest, {}, 1, 1).find("\"menu_event\":\"sample:menu\"") != std::string::npos,
+           "a custom adapter's menu event was not published");
     const auto scripts_manifest = ini::parse_manifest("[mod]\nid=script\nreload_scripts=1\n[switch]\nkey=x\n")[0];
     expect(scripts_manifest.reload_scripts && reload_scripts(), "full Luau reload opt-in was not parsed or called");
     std::set<std::string> ids;
@@ -268,8 +469,23 @@ int main() {
     expect(setting("gps_arrows", "Source").options.size() == 2 && builtins.at("gps_arrows").create,
            "GPS Arrows' documented source or first-run config was lost");
     expect(setting("sprint_indoors", "PromptStyle").preset == "minimal" &&
-           ini::shown(setting("sprint_indoors", "TravelFade"), "overlay") == "Mod fade",
+           ini::shown(setting("sprint_indoors", "TravelFade"), "overlay") == "Overlay" &&
+           ini::shown(setting("sprint_indoors", "FastTravelKey"), "J") == "J" &&
+           ini::shown(setting("sprint_indoors", "FastTravelButton"), "DPAD_DOWN") == "D-pad Down" &&
+           ini::shown(setting("sprint_indoors", "SettingsButtons"), "RB+RS") == "RB + R3" &&
+           ini::shown(setting("sprint_indoors", "SettingsButtons"), "LB+RT") == "LB+RT",
            "Sprint Indoors' documented prompt or fade choices were lost");
+    const auto sprint_rows = ini::rows(builtins.at("sprint_indoors"), "[SprintIndoorsHotelFastTravel]\nSettingsButtons=LB+RT\n");
+    const auto sprint_registration = ini::registration(builtins.at("sprint_indoors"), sprint_rows, 1, 1);
+    expect(sprint_registration.find("\"LB+RT\"") != std::string::npos &&
+           ini::written(setting("sprint_indoors", "SettingsButtons"), "LB+RT", "LB+RT") == "LB+RT",
+           "a custom Sprint Indoors button combination was not retained in native choices");
+    const auto sprint_batches = ini::batch_ranges(sprint_rows);
+    expect(sprint_batches.size() > 1 && sprint_batches.front().first == 0 && sprint_batches.back().second == sprint_rows.size(),
+           "large Sprint Indoors key lists were not split into safe registration batches");
+    expect(setting("sprint_indoors", "FastTravelKey").binding && setting("sprint_indoors", "SettingsButtons").binding &&
+           ini::written(setting("sprint_indoors", "ToggleKey"), "J", "None") == "none",
+           "Sprint Indoors key bindings did not support their documented unbound state");
     expect(setting("gta6_custom_radio", "controls_preset").options.size() == 5 &&
            ini::shown(setting("gta6_custom_radio", "mode"), "radio_off") == "When the game radio is off" &&
            ini::shown(setting("gta6_custom_radio", "youtube_preload"), "songs") == "Number of songs" &&
@@ -278,16 +494,31 @@ int main() {
     expect(builtins.at("gta6_custom_radio").pause_entries == std::vector<std::string>({"Custom Radio Settings"}),
            "Custom Radio's root pause entry alias was lost");
     expect(builtins.at("gta6_custom_radio").owns_pause_entry, "Custom Radio's direct native pause ownership was lost");
+    expect(builtins.at("gta6_custom_radio").intended_version == "2.1.0" &&
+           ini::shown(setting("gta6_custom_radio", "language"), "zh-CN") == "Simplified Chinese" &&
+           setting("gta6_custom_radio", "language").restart == true && setting("gta6_custom_radio", "language").if_present,
+           "Custom Radio 2.1 interface language compatibility was lost");
     expect(setting("vice_garage", "cars go to").preset == "lots first" &&
            ini::shown(setting("vice_garage", "cars"), "nose in") == "Nose in" &&
            setting("vice_garage_boats", "registering").suffix == "%" &&
            ini::shown(setting("vice_garage_boats", "registering"), "100%") == "100",
            "ViceGarage's documented parking or boat fee values were lost");
+    expect(builtins.at("vice_garage").intended_version == "0.6.1" && builtins.at("vice_garage_boats").intended_version == "0.5.0" &&
+           ini::shown(setting("vice_garage", "priority"), "5, 4, 3, 2") == "Pegassi Tower first" &&
+           ini::shown(setting("vice_garage", "priority"), "4, 2, 5, 3") == "4, 2, 5, 3" &&
+           ini::written(setting("vice_garage", "priority"), "4, 2, 5, 3", "4, 2, 5, 3") == "4, 2, 5, 3" &&
+           setting("vice_garage", "price home 2").dollar_cap == 10000000 &&
+           setting("vice_garage_boats", "price home 2").dollar_cap == 10000000,
+           "ViceGarage 0.6.1/Boats 0.5.0 priority or documented price ceilings were lost");
     expect(setting("panda_mart", "drawn_home_whole_floors").kind == ini::Kind::toggle &&
            setting("panda_mart", "pandamed_platinum").preset == "500000" &&
            setting("that_rv_life", "door_side").preset == "right" &&
            setting("that_rv_life", "ball_walk_dribble").preset == "1",
            "PandaMart or That RV Life defaults were lost");
+    expect(!builtins.at("panda_mart").discover, "PandaMart's large catalog must not crowd out its explicit settings");
+    const auto panda_rows = ini::rows(builtins.at("panda_mart"), "[vehicles]\nunsold_vehicle=5400\n");
+    expect(!panda_rows.empty() && panda_rows[0].item->key == "unsold_vehicle",
+           "PandaMart's explicit settings were hidden when supplemental discovery was disabled");
     expect(builtins.at("adrenaline_plus").restart && setting("adrenaline_plus", "MaxShots").min == 3 &&
            setting("adrenaline_plus", "MaxShots").max == 99 && setting("adrenaline_plus", "MaxShots").preset == "20" &&
            builtins.at("trunk_plus").restart && setting("trunk_plus", "AmmoPacks").min == 3 &&
@@ -306,24 +537,48 @@ int main() {
            ini::shown(setting("x3_gps", "stops"), "0") == "Off" &&
            setting("x3_gps", "arrows").preset == "1" && setting("x3_gps", "voice").preset == "1" &&
            setting("x3_gps", "minimap_zoom").min == 30 && setting("x3_gps", "arrows_distance").max == 600 &&
-           setting("x3_gps", "find_kind").options.size() == 19,
+           setting("x3_gps", "find_kind").options.size() == 19 && builtins.at("x3_gps").category_tabs &&
+           builtins.at("x3_gps").adapter_order && setting("x3_gps", "best_side").category == "Routes" &&
+           setting("x3_gps", "arrows_size").category == "Style" && setting("x3_gps", "minimap_zoom").category == "Minimap",
            "x3GPS's documented defaults, ranges or live watcher were lost");
     const auto x3_config = "[x3gps]\nshortest_distance=0\narrows=0\nturn_signs=0\nturn_signals=1\nstops=0\nvoice=0\n";
     const auto x3_rows = ini::rows(builtins.at("x3_gps"), x3_config);
     const auto x3_registration = ini::registration(builtins.at("x3_gps"), x3_rows, 1, 1);
-    expect(x3_registration.find("\"id\":\"x3gps.stops\",\"label\":\"Map clicks add stops\",\"type\":\"enum\",\"default\":\"Every click\",\"value\":\"Off\"") != std::string::npos &&
+    expect(x3_registration.find("\"category_tabs\":true") != std::string::npos &&
+           x3_registration.find("\"id\":\"x3gps.stops\",\"label\":\"Clicks add stops\",\"type\":\"enum\",\"default\":\"Every click\",\"value\":\"Off\"") != std::string::npos &&
            x3_registration.find("\"id\":\"x3gps.voice\",\"label\":\"Spoken directions\",\"type\":\"enum\",\"default\":\"Calm\",\"value\":\"Off\"") != std::string::npos,
            "x3GPS's deployed values were replaced with its documented defaults");
+    expect(x3_rows.front().item->key == "ignore_one_way" && x3_rows.back().item->key == "minimap_north",
+           "x3GPS rows did not follow the native menu order");
     expect(builtins.at("faster_startup").intended_version == "1.2.5" &&
            setting("faster_startup", "step_aside").if_present && setting("faster_startup", "skip_intro_film").if_present &&
            setting("faster_startup", "skip_controller_message").if_present && setting("faster_startup", "first_stick_counts").if_present,
            "new Faster Startup settings were not preserved without affecting older configs");
-    expect(builtins.at("subtitles_plus").intended_version == "1.2.0" &&
+    expect(builtins.at("subtitles_plus").intended_version == "1.3.0" &&
            ini::shown(setting("subtitles_plus", "language"), "fr") == "French" &&
+           ini::shown(setting("subtitles_plus", "language"), "pt") == "Portuguese (Brazil)" &&
+           ini::shown(setting("subtitles_plus", "foreign_languages"), "original") == "Original only" &&
+           setting("subtitles_plus", "other_radios").preset == "1" && setting("subtitles_plus", "radio_distance").preset == "8" &&
+           !setting("subtitles_plus", "other_radios").if_present && !setting("subtitles_plus", "radio_distance").if_present &&
+           builtins.at("subtitles_plus").live == "watch" && !builtins.at("subtitles_plus").restart &&
+           builtins.at("subtitles_plus").menu_pages == std::vector<std::string>({"ext_subtitlesplus", "ext_subtitles-plus"}) &&
            setting("subtitles_plus", "tv_distance").min == 1 && setting("subtitles_plus", "tv_cutoff").max == 200 &&
            setting("subtitles_plus", "delay_ms").min == -5000 && setting("subtitles_plus", "delay_ms").step == 100 &&
            setting("subtitles_plus", "size").if_present && setting("subtitles_plus", "check_for_updates").if_present,
-           "Subtitles Plus 1.2 settings, ranges or version were lost");
+           "Subtitles Plus 1.3 settings, ranges, live watcher or menu aliases were lost");
+    expect(builtins.at("fluid_smoke_dynamics").intended_version == "4.1.15" &&
+           setting("fluid_smoke_dynamics", "SunAndMoon").if_present &&
+           setting("fluid_smoke_dynamics", "SunShaftFade").preset == "0.5" &&
+           setting("fluid_smoke_dynamics", "GameLamps").preset == "0" &&
+           setting("fluid_smoke_dynamics", "FindWallsAndCeilings").preset == "1" &&
+           setting("fluid_smoke_dynamics", "SandDustWeight").preset == "1" &&
+           setting("fluid_smoke_dynamics", "SandColor").preset == "3" &&
+           setting("fluid_smoke_dynamics", "SnowSprayAmount").preset == "1" &&
+           setting("fluid_smoke_dynamics", "SnowSprayThickness").preset == "0.9" &&
+           setting("fluid_smoke_dynamics", "SnowSprayLinger").preset == "1" &&
+           setting("fluid_smoke_dynamics", "GameLighting").if_present &&
+           setting("fluid_smoke_dynamics", "LightBeamsOn").if_present,
+           "Fluid Smoke Dynamics 4.1.15 settings or legacy key gating were lost");
     const auto conditional = ini::parse_manifest("[mod]\nid=conditional\n[switch]\nkey=New\nlabel=New\nif_present=1\n")[0];
     expect(ini::rows(conditional, "").empty() && ini::rows(conditional, "New=no").size() == 1 &&
            !ini::write(std::filesystem::temp_directory_path() / ("universal-settings-conditional-" + std::to_string(GetCurrentProcessId())), conditional.switches[0], "true", true),
@@ -343,6 +598,11 @@ int main() {
            universal::page::currency_value("$3.25M") == 3250000 &&
            universal::page::currency_value("$1,234,567") == 1234567,
            "currency shorthand lost readability or exact values");
+    expect(universal::page::dollar_amount(5000) == "$5,000" &&
+           universal::page::dollar_amount(250000) == "$250,000" &&
+           universal::page::dollar_amount(3250000) == "$3,250,000" &&
+           universal::page::dollar_amount(-5000) == "-$5,000",
+           "full dollar amounts were not formatted for slider help");
     const auto choices = universal::page::currency_options(0, 1000000000, 50000, 3250000, 3000000);
     expect(choices.size() <= 128 && std::find(choices.begin(), choices.end(), 3250000) != choices.end() &&
            std::find(choices.begin(), choices.end(), 3000000) != choices.end() &&
@@ -368,8 +628,8 @@ int main() {
            !ini::shown(panda_price, "1000000001", 2000000) &&
            ini::effective_cap(panda_price, 2000000, 1100000000) == 1100000000 &&
            setting("panda_mart", "drawn_home_square_metre").dollar_cap == 0 &&
-           setting("vice_garage", "price home 2").dollar_cap == 0 &&
-           ini::effective_cap(setting("vice_garage", "price home 2"), 2000000, 0) == 2000000,
+           setting("vice_garage", "price home 2").dollar_cap == 10000000 &&
+           ini::effective_cap(setting("vice_garage", "price home 2"), 2000000, 0) == 10000000,
            "PandaMart's documented billion-dollar price range was not isolated from other mods");
     const auto invalid_cap = ini::parse_manifest("[mod]\nid=bad_cap\nformat=dollars\ndollar_cap=-1\n"
         "[switch]\nkey=price\ntype=integer\nmin=0\nmax=10\ndefault=1\n")[0];
@@ -396,13 +656,31 @@ int main() {
     expect(setting("gps_arrows", "MarkerOpacity").coarse_step == 0.25 &&
            setting("gta6_custom_radio", "world_share").coarse_step == 10 &&
            setting("native_first_person", "fov_on_foot").coarse_step == 5 &&
-           ini::default_coarse_step(ini::Kind::number, 0, 1, 0.05) == 0.5 &&
-           ini::default_coarse_step(ini::Kind::integer, 0, 5, 1) == 5,
+           ini::default_coarse_step(ini::Kind::number, 0, 1, 0.05) == 0.2 &&
+           ini::default_coarse_step(ini::Kind::integer, 0, 5, 1) == 2 &&
+           ini::default_coarse_step(ini::Kind::integer, 0, 80, 5) == 15 &&
+           ini::default_coarse_step(ini::Kind::integer, 1, 65535, 1) == 4000 &&
+           ini::default_coarse_step(ini::Kind::integer, 0, 2000, 1) == 100 &&
+           ini::default_coarse_step(ini::Kind::number, 0, 5, 0.01) == 0.25 &&
+           ini::default_coarse_step(ini::Kind::number, 0, 1, 0.05, 0.01) == 0.05 &&
+           ini::default_coarse_step(ini::Kind::number, 0, 1, 0.05, 0.25) == 0.25,
            "manual or automatic coarse slider steps were lost");
+    for (const auto& [id, mod] : builtins) for (const auto& row : ini::rows(mod, {})) {
+        const auto& item = *row.item;
+        if (item.invalid || (item.kind != ini::Kind::integer && item.kind != ini::Kind::number) ||
+            item.format == "currency" || row.max <= row.min) continue;
+        const auto requested = item.explicit_coarse_step ? item.coarse_step : 0;
+        const auto coarse = ini::default_coarse_step(item.kind, row.min, row.max, item.step, requested);
+        expect(coarse >= (row.max - row.min) * 0.05 - 1e-6,
+               (id + "." + item.key + " has a coarse step below 5% of its effective range").c_str());
+    }
     const auto course_alias = ini::parse_manifest("[mod]\nid=course\n[switch]\nkey=x\ntype=number\nmin=0\nmax=1\nstep=0.05\ncourse_step=0.2\n")[0];
     expect(course_alias.switches[0].coarse_step == 0.2 &&
            ini::registration(course_alias, ini::rows(course_alias, "x=0"), 1, 1).find("\"coarse_step\":0.2") != std::string::npos,
            "the course_step adapter alias was not normalized");
+    const auto small_coarse = ini::parse_manifest("[mod]\nid=small\n[switch]\nkey=x\ntype=number\nmin=0\nmax=1\nstep=0.01\ncoarse_step=0.02\n")[0];
+    expect(ini::registration(small_coarse, ini::rows(small_coarse, "x=0"), 1, 1).find("\"coarse_step\":0.05") != std::string::npos,
+           "an explicit coarse step below 5% was not raised for registration");
     const auto dynamic = ini::parse_manifest("[mod]\nid=dynamic\n[switch]\nkey=floor\ntype=integer\nmin=0\nmax=10\ndefault=2\n"
         "[switch]\nkey=amount\ntype=integer\nmin=0\nmax=10\nmin_from=floor\ndefault=0\n"
         "[switch]\nkey=enabled\ndefault=0\n[switch]\nkey=conditional\ntype=integer\nmin=0\nmax=10\nmin_if=enabled|4\ndefault=0\n")[0];
@@ -419,11 +697,16 @@ int main() {
     const auto dynamic_registration = ini::registration(dynamic, dynamic_rows, 1, 1);
     expect(dynamic_registration.find("\"min\":3") != std::string::npos && dynamic_registration.find("\"default\":3") != std::string::npos,
            "a dynamic minimum or clamped default was not published");
+    const auto capped = ini::parse_manifest("[mod]\nid=capped\n[switch]\nkey=cap\ntype=integer\nmin=1\nmax=65535\ndefault=9999\n"
+        "[switch]\nkey=amount\ntype=integer\nmin=1\nmax=65535\nmax_from=cap\nstep=1\ndefault=300\n")[0];
+    const auto capped_rows = ini::rows(capped, "cap=9999\namount=300\n");
+    expect(ini::registration(capped, capped_rows, 1, 1).find("\"coarse_step\":500") != std::string::npos,
+           "a dependent slider did not use 5% of its effective range for coarse adjustment");
     expect(ini::versions_match("4.1.7", "4.1.7.0") && ini::versions_match("1.0", "1.0.0") &&
            !ini::versions_match("4.1.7", "4.1.14.0") && ini::versions_match("", "4.1.14"),
            "adapter version matching did not normalize trailing zeros or detect mismatches");
     expect(builtins.at("fair_races").intended_version == "0.4.1" &&
-           builtins.at("fluid_smoke_dynamics").intended_version == "4.1.7",
+           builtins.at("fluid_smoke_dynamics").intended_version == "4.1.15",
            "known adapter versions were lost");
     wchar_t system[32768]{};
     expect(GetSystemDirectoryW(system, 32768) != 0 && !ini::installed_version(system, "kernel32.dll").empty(),
@@ -554,6 +837,37 @@ int main() {
     expect(!ini::write(folder / "ammo.ini", pistol, "201") && ini::write(folder / "ammo.ini", pistol, "200"),
            "an ammo change exceeded the configured ceiling");
 
+    auto bindings = ini::parse_manifest("[mod]\nid=bindings\nname=Bindings\n"
+        "[switch]\nsection=Controls\nkey=Hotkey\nlabel=Hotkey\ntype=list\noptions=keys\nbinding_block=blocked\ndefault=J\n"
+        "[switch]\nsection=Controls\nkey=Empty\nlabel=Empty\ntype=list\nbinding=1\nbinding_unset=\noption=K|K\ndefault=K\n"
+        "[switch]\nsection=Controls\nkey=Versioned\nlabel=Versioned\ntype=list\nbinding=1\nif_present=1\noption=J|J\ndefault=J\n")[0];
+    const auto binding_text = "[Controls]\r\nOther = keep ; untouched\r\n";
+    const auto binding_rows = ini::rows(bindings, binding_text);
+    expect(binding_rows.size() == 2 && binding_rows[0].missing && binding_rows[0].value == ini::missing_binding &&
+           binding_rows[0].help.find("Restore Default") != std::string::npos && binding_rows[1].missing,
+           "missing bindings were not distinguished from defaults or if_present was ignored");
+    const auto binding_registration = ini::registration(bindings, binding_rows, 1, 1);
+    expect(binding_registration.find("\"value\":\"Missing (restore default)\"") != std::string::npos &&
+           binding_registration.find("\"default\":\"J\"") != std::string::npos &&
+           binding_registration.find("\"Blocked\"") != std::string::npos && binding_registration.find("\"Unbound\"") != std::string::npos,
+           "missing, default, unset or blocked binding choices were not published");
+    expect(!ini::written(bindings.switches[0], "", ini::missing_binding) &&
+           ini::written(bindings.switches[0], "", "Blocked") == "blocked" &&
+           ini::written(bindings.switches[1], "K", "Unbound") == "",
+           "binding sentinels were written or explicit unset/blocked tokens were lost");
+    put(folder / "bindings.ini", binding_text);
+    expect(ini::write(folder / "bindings.ini", bindings.switches[0], "J") &&
+           ini::read(folder / "bindings.ini", typed_text) &&
+           typed_text == "[Controls]\r\nOther = keep ; untouched\r\nHotkey = J\r\n",
+           "restoring a missing binding changed unrelated config or used the wrong section");
+    expect(ini::write(folder / "bindings.ini", bindings.switches[0], "Blocked") &&
+           ini::write(folder / "bindings.ini", bindings.switches[1], "Unbound") &&
+           ini::read(folder / "bindings.ini", typed_text) &&
+           typed_text.find("Hotkey = blocked\r\n") != std::string::npos &&
+           typed_text.find("Empty = \r\n") != std::string::npos &&
+           typed_text.find("Other = keep ; untouched\r\n") != std::string::npos,
+           "unsetting or blocking a binding did not preserve unrelated config");
+
     auto grouped = ini::parse_manifest("[mod]\nid=grouped\nname=Grouped\n"
         "[switch]\nsection=General\nkey=first\nlabel=First\ndefault=1\n"
         "[switch]\nsection=General\nkey=second\nlabel=Second\ndefault=0\n"
@@ -585,6 +899,56 @@ int main() {
     expect(quoted_line->value == "Yes" && quoted_line->comment == "inline # note" &&
            comment_info.label == "Friendly" && comment_info.help.find("Keep this setting") != std::string::npos && comment_info.preset == "false",
            "quoted values or adjacent comment metadata were not parsed");
+    const auto syntax = ini::lines("[A]\n\"Quoted Key\" = yes\nURL = https://example.test/#frag\nEnabled=true#inline\nCount=4#number\n");
+    const auto quoted_key = item("A", "Quoted Key");
+    expect(ini::find(syntax, quoted_key) && ini::find(syntax, item("A", "URL"))->value == "https://example.test/#frag" &&
+           ini::find(syntax, item("A", "Enabled"))->value == "true" &&
+           ini::find(syntax, item("A", "Enabled"))->comment == "inline" &&
+           ini::find(syntax, item("A", "Count"))->value == "4",
+           "quoted keys or embedded comment markers were parsed incorrectly");
+    const auto boolean_comments = ini::lines("[A]\n; 1 = on, 0 = off\nFlag=1\n; 1 enables, 0 disables\nOther=0\n; 0 to 99\nAmount=1\n");
+    expect(ini::boolean_hint(boolean_comments[2]) == true && ini::boolean_hint(boolean_comments[4]) == false &&
+           !ini::boolean_hint(boolean_comments[6]), "numeric switches were guessed without both documented states");
+    const auto inverted = ini::lines("[A]\n; 1 = disabled, 0 = enabled\nFlag=1\n");
+    expect(ini::boolean_hint(inverted[2]) == false && ini::boolean_states(inverted[2])->one == false &&
+           ini::boolean_states(inverted[2])->zero == true, "an inverted numeric boolean mapping was not recognized");
+    auto inverted_mod = ini::parse_manifest("[mod]\nid=inverted\nname=Inverted\nfile={dir}/inverse.ini\n"
+        "[switch]\nkey=Known\nlabel=Known\n")[0];
+    expect(ini::discover_settings(inverted_mod, "[A]\n; 1 = disabled, 0 = enabled\n; Default: 0\nFlag=1\n") &&
+           inverted_mod.switches.size() == 2 && inverted_mod.switches[1].preset == "0" &&
+           ini::shown(inverted_mod.switches[1], inverted_mod.switches[1].preset) == "true",
+           "an inverted numeric boolean lost its documented default");
+    const auto script = ini::script_lines("--!strict\n-- local SETTINGS = { Fake = true }\n"
+        "local SETTINGS = { Inline = true, [\"Quoted Key\"] = false, Nested = { text = \"}\" },\n"
+        "Mode = \"fast\", -- explanation\nNext = false\n}\n");
+    expect(script.size() == 4 && script[0].key == "Inline" && script[1].key == "Quoted Key" &&
+           script[2].key == "Mode" && script[2].value == "fast" && script[2].quoted &&
+           script[2].comment == "explanation" && script[3].key == "Next" && script[3].value == "false",
+           "Luau settings parsing confused comments, strings, nested tables or inline assignments");
+    const auto script_metadata = ini::script_lines("local SETTINGS = {\n-- Label: Friendly\n-- Default: false\nEnabled=true,\n}\n");
+    expect(script_metadata.size() == 1 && ini::metadata(script_metadata[0]).label == "Friendly" &&
+           ini::metadata(script_metadata[0]).preset == "false", "adjacent Luau setting comments were not parsed");
+    const auto punctuated = ini::lines("; Default: true.\nEnabled=false\n; Default is 0 (disabled)\nOther=1\n");
+    expect(ini::metadata(punctuated[1]).preset == "true" && ini::metadata(punctuated[3]).preset == "0",
+           "documented defaults with punctuation or explanations were not normalized");
+    const auto long_comment = ini::lines("; " + std::string(250, 'a') + "\nAmount=1\n");
+    const auto bounded = ini::metadata(long_comment[1]);
+    expect(bounded.help.size() == 250, "long config comments were not kept for registration");
+    auto long_mod = ini::parse_manifest("[mod]\nid=long\nname=Long\n"
+        "[switch]\nkey=Amount\nlabel=Amount\ntype=integer\nmin=0\nmax=100\nstep=1\ndefault=1\n")[0];
+    const auto long_rows = ini::rows(long_mod, "; " + std::string(300, 'a') + "\nAmount=1\n");
+    expect(long_rows[0].help.size() == 256 &&
+           ini::registration(long_mod, long_rows, 1, 1).find("\"description\":\"" + std::string(256, 'a') + "\"") != std::string::npos,
+           "overlong config help was not capped for registry validation");
+    const auto script_comment = ini::script_lines("local SETTINGS={\nEnabled=true -- keep this\n}\n");
+    expect(script_comment.size() == 1 && script_comment[0].value == "true" && script_comment[0].comment == "keep this",
+           "a Luau inline comment was included in a setting value");
+    const auto script_list = ini::parse_manifest("[mod]\nid=script_list\nfile=scripts/list.luau\n"
+        "[switch]\nsection=SETTINGS\nkey=Mode\nlabel=Mode\ntype=list\noption=fast|Fast\noption=slow|Slow\ndefault=fast\n")[0];
+    put(folder / "script_list.luau", "local SETTINGS = { Mode = \"fast\", }\n");
+    expect(ini::write(folder / "script_list.luau", script_list.switches[0], "Slow") &&
+           ini::read(folder / "script_list.luau", typed_text) && typed_text == "local SETTINGS = { Mode = \"slow\", }\n",
+           "a quoted Luau list value lost its quotes or surrounding script");
     put(folder / "quoted.ini", "[A]\nEnabled = \"Yes\" ; inline # note\n");
     expect(ini::write(folder / "quoted.ini", item("A", "Enabled"), "false") &&
            ini::read(folder / "quoted.ini", typed_text) &&
@@ -622,12 +986,57 @@ int main() {
     expect(ini::discover_settings(supplemental_script, "local SETTINGS = {\nKnown = false,\nNew = true,\nCount = 1,\n}\n") &&
            supplemental_script.switches.size() == 2 && supplemental_script.switches[1].key == "New",
            "new script settings were not discovered safely");
+    expect(ini::discover_settings(supplemental_script, "local SETTINGS = {\nKnown = false,\nQuoted = \"true\",\n}\n") &&
+           supplemental_script.switches.size() == 1 &&
+           !ini::discover_settings(supplemental_script, "local SETTINGS = {\nKnown = false,\nQuoted = \"true\",\n}\n"),
+           "a quoted Luau string was guessed to be a switch");
+    auto tiers = ini::parse_manifest("[mod]\nid=tiers\nname=Tiers\nfile={dir}/tiers.ini\n"
+        "[switch]\nkey=Known\nlabel=Known\n")[0];
+    const std::string tier_text = "[General]\nWord=true\n; 1 = on, 0 = off\nFlag=1\nEnabled=1\n"
+        "; range 0 to 100; step=5\nAmount=25\nPercent=50%\nPlain=1\n";
+    expect(ini::discover_settings(tiers, tier_text, ini::Discovery::safe) && tiers.switches.size() == 2,
+           "safe discovery inferred more than boolean words");
+    expect(ini::discover_settings(tiers, tier_text, ini::Discovery::standard) && tiers.switches.size() == 3,
+           "default discovery did not preserve documented numeric switches");
+    expect(ini::discover_settings(tiers, tier_text, ini::Discovery::aggressive) && tiers.switches.size() == 6,
+           "aggressive discovery did not infer boolean keys and documented numeric ranges");
+    const auto tier_rows = ini::rows(tiers, tier_text);
+    const auto tier = [&](const char* key) -> const ini::Switch& {
+        for (const auto& row : tier_rows) if (row.item->key == key) return *row.item;
+        expect(false, "an inferred tier setting was missing");
+        return tiers.switches.front();
+    };
+    expect(tier("Amount").kind == ini::Kind::integer && tier("Amount").min == 0 && tier("Amount").max == 100 &&
+           tier("Amount").step == 5 && tier("Percent").min == 0 && tier("Percent").max == 100 &&
+           tier("Percent").suffix == "%" && tier("Enabled").kind == ini::Kind::toggle,
+           "aggressive config ranges, steps or boolean naming were misinterpreted");
+    expect(ini::discover_settings(tiers, tier_text, ini::Discovery::safe) && tiers.switches.size() == 2,
+           "switching back to safe discovery retained aggressive settings");
+    const auto ranges = ini::lines("; min=-10 max=10\nA=0\n; 0..100\nB=50\n; 0-100\nC=25\n");
+    expect(ini::numeric_range(ranges[1]) == std::pair{-10.0, 10.0} &&
+           ini::numeric_range(ranges[3]) == std::pair{0.0, 100.0} &&
+           ini::numeric_range(ranges[5]) == std::pair{0.0, 100.0},
+           "documented numeric range forms were not recognized");
 
     auto mods = ini::parse_manifest("[mod]\nid=demo\nname=Demo\nfile={dir}/demo.ini\nrequires={dir}/demo.asi\n[switch]\nsection=A\nkey=Enabled\nlabel=On\n");
     expect(mods.size() == 1 && mods[0].switches[0].id == "A.Enabled", "manifest parsing failed");
     expect(!ini::locate(mods[0], folder), "a mod without its plugin was accepted");
     put(folder / "mods" / "demo.asi", "");
     expect(ini::locate(mods[0], folder) == folder / "mods/demo.ini", "an installed mod was not found");
+    put(folder / "plugins" / "demo.ini", "wrong=true\n");
+    put(folder / "mods" / "demo.ini", "correct=true\n");
+    expect(ini::locate(mods[0], folder) == folder / "mods/demo.ini",
+           "a stale config in plugins overrode the config beside the installed mod");
+    auto subtitles = builtins.at("subtitles_plus");
+    put(folder / "plugins" / "SubtitlesPlus.asi", "");
+    put(folder / "plugins" / "SubtitlesPlus.ini", "language=pt\n");
+    std::filesystem::create_directories(folder / "plugins" / "SubtitlesPlus");
+    put(folder / "plugins" / "SubtitlesPlus" / "SubtitlesPlus.ini", "language=fr\n");
+    expect(ini::locate(subtitles, folder) == folder / "plugins/SubtitlesPlus.ini",
+           "Subtitles Plus did not prefer its documented config beside the plugin");
+    std::filesystem::remove(folder / "plugins" / "SubtitlesPlus.ini");
+    expect(ini::locate(subtitles, folder) == folder / "plugins/SubtitlesPlus/SubtitlesPlus.ini",
+           "Subtitles Plus did not fall back to its original subfolder config");
     mods[0].file = "{dir}/../../secret.ini";
     expect(!ini::locate(mods[0], folder), "a path outside the runner was accepted");
     std::filesystem::create_directories(folder / "plugins");
@@ -641,16 +1050,53 @@ int main() {
     put(folder / "plugins" / "vise.ini", "[vise]\nsetting=true\n");
     for (const auto& discovered : ini::discover(folder, {})) expect(!ini::is_vise(discovered), "VISE's config was auto-discovered");
     put(folder / "plugins" / "unknown.asi", "");
-    put(folder / "plugins" / "unknown.ini", "[general]\nsetting=true\n");
+    put(folder / "plugins" / "unknown.ini", "[general]\nsetting=true\n; 1 = on, 0 = off\nFlag=1\n; from 0 to 99\nAmount=1\n");
+    put(folder / "plugins" / "inverse.asi", "");
+    put(folder / "plugins" / "inverse.ini", "[general]\n; 1 = disabled, 0 = enabled\nFlag=1\n");
     std::filesystem::create_directories(folder / "scripts");
     put(folder / "scripts" / "scripted.luau", "local x = true\n");
     put(folder / "scripts" / "scripted.ini", "[general]\nsetting=true\n");
+    std::filesystem::create_directories(folder / "packages" / "demo" / "plugins");
+    std::filesystem::create_directories(folder / "packages" / "demo" / "scripts");
+    put(folder / "packages" / "demo" / "plugins" / "PackageMod.asi", "");
+    put(folder / "packages" / "demo" / "plugins" / "PackageMod.ini", "[general]\nsetting=true\n");
+    put(folder / "packages" / "demo" / "scripts" / "package_script.luau", "local x = true\n");
+    put(folder / "packages" / "demo" / "scripts" / "package_script.ini", "[general]\nsetting=false\n");
+    std::filesystem::create_directories(folder / "packages" / "duplicate" / "plugins");
+    put(folder / "packages" / "duplicate" / "plugins" / "PackageMod.asi", "");
+    put(folder / "packages" / "duplicate" / "plugins" / "PackageMod.ini", "[general]\nsetting=false\n");
     const auto unknown = ini::discover(folder, {});
     expect(!unknown.empty() && unknown[0].live == "unknown" && !unknown[0].restart,
            "an unknown config watcher was incorrectly promised to require restart");
+    for (const auto& mod : unknown) if (mod.id == "config_unknown") {
+        expect(std::any_of(mod.switches.begin(), mod.switches.end(), [](const auto& item) { return item.key == "Flag"; }) &&
+               std::none_of(mod.switches.begin(), mod.switches.end(), [](const auto& item) { return item.key == "Amount"; }),
+               "documented numeric switches were not discovered conservatively");
+    }
+    for (const auto& mod : ini::discover(folder, {}, ini::Discovery::aggressive)) if (mod.id == "config_unknown") {
+        const auto amount = std::find_if(mod.switches.begin(), mod.switches.end(), [](const auto& item) { return item.key == "Amount"; });
+        expect(amount != mod.switches.end() && amount->kind == ini::Kind::integer && amount->min == 0 && amount->max == 99,
+               "aggressive generic discovery did not infer a documented numeric range");
+    }
+    for (const auto& mod : unknown) if (mod.id == "config_inverse") {
+        expect(mod.switches.size() == 1 && mod.switches[0].on == "0" && mod.switches[0].off == "1" &&
+               ini::shown(mod.switches[0], "1") == "false" && ini::written(mod.switches[0], "1", "true") == "0",
+               "an inverted numeric boolean was written with the wrong spelling");
+    }
     bool scripted = false;
     for (const auto& mod : unknown) if (mod.id == "config_scripted") scripted = mod.reload_scripts;
     expect(scripted, "a config beside its own Luau script did not opt in to reload");
+    bool package_plugin = false, package_script = false;
+    size_t package_duplicates = 0;
+    for (const auto& mod : unknown) {
+        if (mod.id == "config_PackageMod") {
+            ++package_duplicates;
+            package_plugin = (mod.file == "packages/demo/plugins/PackageMod.ini" || mod.file == "packages/duplicate/plugins/PackageMod.ini") &&
+                (mod.required_file == "packages/demo/plugins/PackageMod.asi" || mod.required_file == "packages/duplicate/plugins/PackageMod.asi");
+        }
+        if (mod.id == "config_package_script") package_script = mod.file == "packages/demo/scripts/package_script.ini" && mod.reload_scripts;
+    }
+    expect(package_plugin && package_duplicates == 1 && package_script, "package-local configs were not discovered or deduplicated");
     expect(ini::is_vise(ini::parse_manifest("[mod]\nid=vise_runner\nfile=anything.ini\n")[0]),
            "a custom adapter could add VISE itself");
     const std::string raw = "{\"ok\":true,\"offset\":0,\"pages\":[\"main\",\"ext_mod\"],\"rows\":[]}";

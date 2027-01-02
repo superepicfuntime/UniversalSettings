@@ -166,6 +166,14 @@ expect(ok and fine:get("fine", "amount") == 0.01, "the fine step did not permit 
 ok = fine:set("fine", "amount", 0.015)
 expect(not ok, "a value off the fine step was accepted")
 expect(fine:pageRows("fine")[1].fine_step == 0.01, "fine step did not reach native page rows")
+expect(fine:pageRows("fine")[1].coarse_step == 0.2, "automatic coarse steps did not balance ten regular steps against the range")
+ok = fine:register({ id = "coarse", name = "Coarse" }, {
+    { id = "large", label = "Large", type = "integer", default = 1, min = 1, max = 65535, step = 1 },
+    { id = "small", label = "Small", type = "integer", default = 0, min = 0, max = 5, step = 1 },
+    { id = "explicit", label = "Explicit", type = "number", default = 0, min = 0, max = 1, step = 0.01, coarse_step = 0.02 },
+})
+expect(ok and fine:pageRows("coarse")[1].coarse_step == 4000 and fine:pageRows("coarse")[2].coarse_step == 2
+    and fine:pageRows("coarse")[3].coarse_step == 0.05, "coarse steps did not enforce at least 5% of the range")
 ok = fine:register({ id = "bad", name = "Bad" }, {
     { id = "amount", label = "Amount", type = "integer", default = 0, min = 0, max = 10, step = 5, fine_step = 0.5 },
 })
@@ -249,10 +257,13 @@ expect(names.reserved == "Duplicate (first)", "an explicitly named tab was renam
 ok = tabs:register({ id = "trainer", name = "VISE Menu" }, {})
 expect(ok and tabs:tabNames().trainer ~= "VISE Menu", "mod tab collided with the VISE Menu link")
 ok = tabs:register({ id = "restart", name = "Restart" }, {
-    { id = "mode", label = "Mode", type = "boolean", default = true, restart = true },
+    { id = "mode", label = "Mode", type = "boolean", default = true, restart = true, description = "Mode details" },
+    { id = "other", label = "Other", type = "boolean", default = false },
 })
 local restartMod = tabs:mod("restart")
 expect(ok and restartMod ~= nil and restartMod.settings[1].restart == true, "restart marker was lost")
+expect(tabs:pageRows("restart")[1].help == "Mode details~n~Restart the game to apply.",
+    "per-setting restart notes did not get their own help line")
 
 local pending = {}
 local complete: boolean

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 SuperEpicFuntime contributors
 #include <vise.h>
 #include "vise_menu_pipe.hpp"
 #include "ini_adapter.hpp"
@@ -28,7 +30,7 @@ namespace {
 constexpr const char* kName = "Universal Settings Bridge";
 // The generated vmod header overrides this fallback when using the build tools.
 #ifndef US_VERSION
-#define US_VERSION "0.0.7"
+#define US_VERSION "1.0.0"
 #endif
 #ifndef US_AUTHOR
 #define US_AUTHOR "SuperEpicFuntime"
@@ -84,7 +86,8 @@ universal::config::Values own_config;
 std::vector<Adapter> adapters;
 std::map<std::filesystem::path, std::filesystem::file_time_type> custom_adapter_files;
 std::set<std::string> custom_adapter_ids;
-std::filesystem::file_time_type custom_manifest_stamp{};
+std::set<std::string> generic_adapter_ids;
+std::map<std::filesystem::path, std::filesystem::file_time_type> custom_manifest_stamps;
 std::recursive_mutex adapters_mutex; // the saver thread writes while the game is paused
 universal::page::Page page;
 std::thread saver;
@@ -100,6 +103,13 @@ std::map<std::string, Reload> reloads;
 void log(vise_log_level_t level, const std::string& message);
 std::filesystem::file_time_type stamp(const std::filesystem::path& file);
 void publish_adapters();
+void load_adapters(const std::filesystem::path& plugins);
+void check_custom_adapters();
+
+std::map<std::filesystem::path, std::filesystem::file_time_type> custom_manifests(const std::filesystem::path& plugins) {
+    return {{plugins / "UniversalSettings.ini", stamp(plugins / "UniversalSettings.ini")},
+            {plugins / "universal_settings.ini", stamp(plugins / "universal_settings.ini")}};
+}
 
 vise_str_view_t text(const char* value) {
     size_t length = 0;
@@ -108,6 +118,7 @@ vise_str_view_t text(const char* value) {
 }
 
 void set_controller_fine(bool enabled) {
+    page.enable_controller_coarse(enabled);
     if (state.controller_fine.exchange(enabled) == enabled) return;
     state.controller_since.store(0);
     state.controller_last_poll.store(0);
@@ -119,7 +130,8 @@ void publish_own_config() {
     if (!state.host) return;
     const std::lock_guard<std::recursive_mutex> lock(adapters_mutex);
     const auto body = std::string("{\"protocol\":1,\"discover_vise_menu\":") + (own_config.discovery ? "true" : "false") +
-        ",\"controller_fine\":" + (own_config.controller ? "true" : "false") + "}";
+        ",\"controller_fine\":" + (own_config.controller ? "true" : "false") +
+        ",\"discovery_mode\":" + universal::ini::quote(universal::ini::discovery_name(own_config.discovery_mode)) + "}";
     universal::menu_pipe::emit(state.host, "universal_settings:config", body);
 }
 
@@ -140,8 +152,25 @@ void apply_dollar_cap() {
 }
 
 void save_own_setting(const std::string& id, const std::string& value) {
-    if (own_config_path.empty() || (value != "true" && value != "false")) return;
+    if (own_config_path.empty()) return;
     const std::lock_guard<std::recursive_mutex> lock(adapters_mutex);
+    if (id == "discovery_mode") {
+        const auto mode = universal::ini::discovery(value);
+        if (!mode) {
+            log(VISE_LOG_WARN, "universal_settings: invalid discovery mode: " + value);
+            return;
+        }
+        if (own_config.discovery_mode != *mode) {
+            own_config.discovery_mode = *mode;
+            if (!universal::config::save_discovery(own_config_path, *mode))
+                log(VISE_LOG_WARN, "universal_settings: could not save " + own_config_path.filename().string());
+            own_config_stamp = stamp(own_config_path);
+            load_adapters(own_config_path.parent_path());
+            publish_adapters();
+        }
+        return;
+    }
+    if (value != "true" && value != "false") return;
     const bool enabled = value == "true";
     const bool discovery = id == "discover_vise_menu";
     const bool controller = id == "controller_fine";
@@ -250,7 +279,7 @@ bool publish(Adapter& adapter) {
     if (universal::ini::file_exists(adapter.file)) {
         if (!universal::ini::read(adapter.file, text)) return false;
     } else if (!adapter.mod.create) return false;
-    (void)universal::ini::discover_settings(adapter.mod, text);
+    (void)universal::ini::discover_settings(adapter.mod, text, own_config.discovery_mode);
     const auto rows = universal::ini::rows(adapter.mod, text);
     if (rows.empty()) {
         if (adapter.switches) {
@@ -263,20 +292,27 @@ bool publish(Adapter& adapter) {
     }
     page.refresh(adapter.mod.id, rows);
     (void)page.ranges(adapter.mod.id, rows);
-    const size_t total = (rows.size() + universal::ini::chunk_rows - 1) / universal::ini::chunk_rows;
-    for (size_t index = 1; index <= total; ++index)
+    const auto batches = universal::ini::batch_ranges(rows);
+    for (size_t index = 0; index < batches.size(); ++index)
         universal::menu_pipe::emit(state.host, "universal_settings:register",
-                                   universal::ini::registration(adapter.mod, rows, index, total));
+                                   universal::ini::registration(adapter.mod, rows, index + 1, batches.size(), batches[index]));
     adapter.switches = rows.size();
     return true;
 }
 
 void check_files() {
     const std::lock_guard<std::recursive_mutex> lock(adapters_mutex);
+    check_custom_adapters();
     for (auto& adapter : adapters)
         if (stamp(adapter.file) != adapter.stamp) (void)publish(adapter);
     if (!own_config_path.empty() && stamp(own_config_path) != own_config_stamp) {
+        const auto previous = own_config.discovery_mode;
         load_own_config(); apply_dollar_cap(); publish_own_config();
+        if (previous != own_config.discovery_mode) {
+            load_adapters(own_config_path.parent_path());
+            publish_adapters();
+            return;
+        }
         for (auto& adapter : adapters) if (std::any_of(adapter.mod.switches.begin(), adapter.mod.switches.end(),
             [](const auto& item) { return item.format == "dollars"; })) (void)publish(adapter);
     }
@@ -293,9 +329,9 @@ void load_adapters(const std::filesystem::path& plugins) {
         }
     }
     // Player-made adapters come after ours and cannot replace them.
-    const auto manifest = plugins / "universal_settings.ini";
-    custom_manifest_stamp = stamp(manifest);
-    for (auto& mod : universal::ini::manifest(manifest)) mods.push_back(std::move(mod));
+    custom_manifest_stamps = custom_manifests(plugins);
+    for (const auto& manifest : {plugins / "UniversalSettings.ini", plugins / "universal_settings.ini"})
+        for (auto& mod : universal::ini::manifest(manifest)) mods.push_back(std::move(mod));
     const auto folder = plugins / "universal_settings" / "adapters";
     std::error_code error;
     std::map<std::filesystem::path, std::filesystem::file_time_type> current;
@@ -310,6 +346,7 @@ void load_adapters(const std::filesystem::path& plugins) {
     std::vector<std::filesystem::path> known;
     std::set<std::string> ids;
     std::set<std::string> custom_ids;
+    std::set<std::string> generic_ids;
     std::vector<std::string> mismatches, unavailable;
     const auto add = [&](universal::ini::Mod&& mod) {
         if (mod.id.empty() || mod.name.empty() || mod.switches.empty() || universal::ini::is_vise(mod) || !ids.insert(mod.id).second) return;
@@ -325,6 +362,10 @@ void load_adapters(const std::filesystem::path& plugins) {
             log(VISE_LOG_WARN, "universal_settings: invalid reload event for " + mod.id + ": " + mod.reload_event);
             mod.reload_event.clear();
         }
+        if (!mod.menu_event.empty() && !universal::ini::valid_reload_event(mod.menu_event)) {
+            log(VISE_LOG_WARN, "universal_settings: invalid menu event for " + mod.id + ": " + mod.menu_event);
+            mod.menu_event.clear();
+        }
         if (const auto file = universal::ini::locate(mod, runner_root)) {
             known.push_back(*file);
             if (!mod.required_file.empty()) {
@@ -337,15 +378,22 @@ void load_adapters(const std::filesystem::path& plugins) {
         }
     };
     for (auto& mod : mods) add(std::move(mod));
-    for (auto& mod : universal::ini::discover(runner_root, known)) add(std::move(mod));
+    for (auto& mod : universal::ini::discover(runner_root, known, own_config.discovery_mode)) add(std::move(mod));
     for (const auto& adapter : adapters) if (adapter.mod.id.rfind("config_", 0) != 0 && !builtin_ids.contains(adapter.mod.id))
         custom_ids.insert(adapter.mod.id);
+    for (const auto& adapter : adapters) if (adapter.mod.id.rfind("config_", 0) == 0) generic_ids.insert(adapter.mod.id);
     for (const auto& old : custom_adapter_ids) if (!custom_ids.contains(old)) {
         page.forget(old);
         universal::menu_pipe::emit(state.host, "universal_settings:unregister",
             "{\"protocol\":1,\"mod_id\":" + universal::ini::quote(old) + "}");
     }
     custom_adapter_ids = std::move(custom_ids);
+    for (const auto& old : generic_adapter_ids) if (!generic_ids.contains(old)) {
+        page.forget(old);
+        universal::menu_pipe::emit(state.host, "universal_settings:unregister",
+            "{\"protocol\":1,\"mod_id\":" + universal::ini::quote(old) + "}");
+    }
+    generic_adapter_ids = std::move(generic_ids);
     std::sort(adapters.begin(), adapters.end(), [](const Adapter& a, const Adapter& b) {
         return universal::ini::lower(a.mod.name) < universal::ini::lower(b.mod.name);
     });
@@ -375,7 +423,7 @@ void check_custom_adapters() {
     for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
         if (it->is_regular_file() && universal::ini::lower(it->path().extension().string()) == ".ini")
             current[it->path()] = stamp(it->path());
-    if (current == custom_adapter_files && stamp(runner_root / "plugins/universal_settings.ini") == custom_manifest_stamp) return;
+    if (current == custom_adapter_files && custom_manifests(runner_root / "plugins") == custom_manifest_stamps) return;
     load_adapters(runner_root / "plugins");
     publish_adapters();
 }
@@ -483,7 +531,6 @@ void process_reloads() {
     bool scripts = false;
     {
         const std::lock_guard<std::recursive_mutex> lock(adapters_mutex);
-        check_custom_adapters();
         const auto now = GetTickCount64();
         for (auto it = reloads.begin(); it != reloads.end();) {
             if (now < it->second.due) { ++it; continue; }
@@ -542,6 +589,11 @@ void save(const std::string& id, const std::string& key, const std::string& valu
 // The script hears about it when the game runs again.
 void apply_page_changes(const std::vector<universal::page::Change>& changes) {
     for (const auto& change : changes) {
+        if (change.setting == universal::page::menu_action) {
+            universal::menu_pipe::emit(state.host, "universal_settings:page_set", "{\"protocol\":1,\"mod_id\":" +
+                universal::ini::quote(change.mod) + ",\"setting_id\":" + universal::ini::quote(change.setting) + "}");
+            continue;
+        }
         if (change.mod == "universal_settings") save_own_setting(change.setting, change.value);
         else save(change.mod, change.setting, change.value);
         if (!change.menu_row.empty() && (change.value == "true" || change.value == "false")) {
@@ -558,17 +610,18 @@ void apply_page_changes(const std::vector<universal::page::Change>& changes) {
 
 void poll_controller() {
     const auto now = GetTickCount64();
-    const bool controller_open = state.controller_fine.load() && page.controller_open();
+    const bool coarse = state.controller_fine.load();
+    const bool controller_open = coarse && page.controller_open();
     auto last = state.controller_last_poll.load();
     if (controller_open && (!last || now - last >= universal::controller::poll_interval) &&
         state.controller_last_poll.compare_exchange_strong(last, now)) {
         if (!state.controller_since.load()) state.controller_since.store(now);
         const auto pad = universal::controller::poll();
         if (pad.connected && !state.controller_connected_reported.exchange(true))
-            log(VISE_LOG_INFO, std::string("universal_settings: controller coarse adjustment: triggers from ") + pad.backend);
+            log(VISE_LOG_INFO, std::string("universal_settings: controller input from ") + pad.backend);
         else if (!pad.connected && now - state.controller_since.load() > 3000 && !state.controller_missing_reported.exchange(true))
-            log(VISE_LOG_INFO, "universal_settings: controller coarse adjustment: no controller backend exposed triggers; regular slider controls still work");
-        if (const auto change = page.controller(pad.left, pad.right, now)) apply_page_changes({*change});
+            log(VISE_LOG_INFO, "universal_settings: no controller backend exposed input; regular slider controls still work");
+        if (coarse) if (const auto change = page.controller(pad.left, pad.right, now)) apply_page_changes({*change});
     } else if (!controller_open) {
         page.reset_controller();
         state.controller_last_poll.store(0);
@@ -733,6 +786,12 @@ void VISE_CALL on_page(void*, vise_str_view_t, vise_str_view_t body) {
         const std::lock_guard<std::recursive_mutex> lock(adapters_mutex);
         for (auto& [key, row] : rows->items) {
             const auto id = row.text("id");
+            if (id == "discovery_mode") {
+                if (auto* current = row.get("value"); current && current->type == universal::json::Value::Type::number)
+                    current->number = own_config.discovery_mode == universal::ini::Discovery::safe ? 0 :
+                        own_config.discovery_mode == universal::ini::Discovery::aggressive ? 2 : 1;
+                continue;
+            }
             if (id != "controller_fine" && id != "discover_vise_menu") continue;
             if (auto* current = row.get("value"); current && current->type == universal::json::Value::Type::boolean)
                 current->boolean = id == "controller_fine" ? own_config.controller : own_config.discovery;
@@ -755,6 +814,10 @@ void VISE_CALL on_changed(void*, vise_str_view_t, vise_str_view_t body) {
     using Type = universal::json::Value::Type;
     if (event.text("mod_id") == "universal_settings" && event.text("setting_id") == "controller_fine" && value->type == Type::boolean)
         set_controller_fine(value->boolean);
+    if (event.text("mod_id") == "universal_settings" && event.text("setting_id") == "discovery_mode" && value->type == Type::string) {
+        save_own_setting("discovery_mode", value->string);
+        return;
+    }
     if (event.text("mod_id") == "universal_settings" && value->type == Type::boolean) {
         save_own_setting(event.text("setting_id"), value->boolean ? "true" : "false");
         return;
@@ -822,8 +885,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         GetModuleFileNameW(module, path, 32768)) {
         const std::filesystem::path plugin(path);
         runner_root = plugin.parent_path().parent_path();
-        own_config_path = plugin.parent_path() / "universal_settings.ini";
-        legacy_own_config_path = plugin.parent_path() / "universal_settings_config.ini";
+        own_config_path = plugin.parent_path() / "UniversalSettings.ini";
+        legacy_own_config_path = plugin.parent_path() / "universal_settings.ini";
+        if (!universal::ini::file_exists(legacy_own_config_path))
+            legacy_own_config_path = plugin.parent_path() / "universal_settings_config.ini";
         load_own_config();
         load_adapters(plugin.parent_path());
     }

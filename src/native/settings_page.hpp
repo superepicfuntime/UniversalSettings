@@ -25,6 +25,46 @@ namespace universal::page {
 inline constexpr size_t max_tabs = 8, max_tab_rows = 128, max_rows = 512; // VISE's own limits
 inline constexpr size_t safe_tab_rows = 64; // Keep large native pages below the game's row-maker assertion.
 inline constexpr size_t preferred_tab_rows = 24;
+inline constexpr size_t max_help_bytes = 255; // VISE's native text limit, including button and line-break tokens.
+inline constexpr const char* menu_action = "@menu_event";
+
+inline std::string format_help(const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto c = text[i];
+        if ((c == '.' || c == ';') && i + 1 < text.size() && text[i + 1] == ' ') {
+            const auto next = i + 2 < text.size() ? static_cast<unsigned char>(text[i + 2]) : 0;
+            const bool sentence = c == '.' && (std::isupper(next) || next >= 0x80);
+            const auto word = text.rfind(' ', i == 0 ? 0 : i - 1);
+            const auto tail = text.substr(word == std::string::npos ? 0 : word + 1, i - (word == std::string::npos ? 0 : word + 1));
+            const bool abbreviation = c == '.' && (tail == "e.g" || tail == "i.e" || tail == "vs" || tail == "etc" || tail == "Mr" || tail == "Dr" || tail == "St");
+            if ((c == ';' || sentence) && !abbreviation && (c == ';' || tail.size() > 1)) {
+                out += c; out += "~n~"; ++i;
+                continue;
+            }
+        }
+        out += c;
+    }
+    return out;
+}
+
+inline std::string bounded_help(const std::string& text, size_t limit) {
+    if (text.size() <= limit) return text;
+    if (limit < 3) return {};
+    auto cut = ini::bounded_text(text, limit - 3).size();
+    for (size_t from = 0; from < cut;) {
+        const auto open = text.find('~', from);
+        if (open == std::string::npos || open >= cut) break;
+        const auto close = text.find('~', open + 1);
+        if (close == std::string::npos) break;
+        if (close >= cut) { cut = open; break; }
+        from = close + 1;
+    }
+    const auto space = text.rfind(' ', cut - 1);
+    if (space != std::string::npos && space >= cut / 2) cut = space;
+    while (cut && (text[cut - 1] == ' ' || text[cut - 1] == '\n')) --cut;
+    return text.substr(0, cut) + "...";
+}
 
 inline double slider_number(double value) {
     const auto rounded = std::strtod(ini::number(value, 6).c_str(), nullptr);
@@ -51,6 +91,17 @@ inline std::string currency_label(double value) {
         grouped += whole[i];
     }
     return (negative ? "-$" : "$") + grouped;
+}
+
+inline std::string dollar_amount(double value) {
+    const auto rounded = std::round(value);
+    const auto whole = ini::number(std::fabs(rounded), 0);
+    std::string grouped;
+    for (size_t i = 0; i < whole.size(); ++i) {
+        if (i && (whole.size() - i) % 3 == 0) grouped += ',';
+        grouped += whole[i];
+    }
+    return (rounded < 0 ? "-$" : "$") + grouped;
 }
 
 inline std::optional<double> currency_value(const std::string& label) {
@@ -95,10 +146,11 @@ struct Row {
     double value = 0, preset = 0, min = 0, max = 0, step = 1, fine_step = 0, coarse_step = 0; // lists count from 0
     double display_factor = 1;
     bool whole = false;
+    bool dollars = false;
     std::vector<std::string> options;
     std::vector<double> choice_values;
 };
-struct Mod { std::string id, name, live; bool restart = false, owns_pause_entry = false; std::vector<Row> rows; std::vector<std::string> pause_entries; };
+struct Mod { std::string id, name, live; bool restart = false, owns_pause_entry = false, category_tabs = false; std::vector<Row> rows; std::vector<std::string> pause_entries; };
 struct Change { std::string mod, setting, value; bool text = false; std::string menu_row; };
 struct Part { const Mod* mod; size_t from, to; };
 using Tab = std::vector<Part>;
@@ -153,6 +205,18 @@ inline std::vector<Tab> pack(const Mod& mod, size_t target, bool split_sections)
 
 // Prefer smaller, navigable tabs; relax only when needed to keep every setting within VISE's eight tabs.
 inline std::vector<Tab> layout(const Mod& mod) {
+    if (mod.category_tabs) {
+        std::vector<Tab> tabs;
+        for (size_t from = 0; from < mod.rows.size();) {
+            const auto key = mod.rows[from].category_id.empty() ? mod.rows[from].category : mod.rows[from].category_id;
+            size_t to = from + 1;
+            while (to < mod.rows.size() && (mod.rows[to].category_id.empty() ? mod.rows[to].category : mod.rows[to].category_id) == key) ++to;
+            if (to - from > safe_tab_rows || tabs.size() == max_tabs) break;
+            tabs.push_back({{&mod, from, to}});
+            from = to;
+            if (from == mod.rows.size()) return tabs;
+        }
+    }
     auto tabs = pack(mod, preferred_tab_rows, false);
     size_t covered = 0;
     for (const auto& tab : tabs) for (const auto& part : tab) covered += part.to - part.from;
@@ -273,6 +337,7 @@ public:
         auto& part = pending_[id];
         if (index == 1) {
             part = {}; part.id = id; part.name = body.text("name"); part.restart = body.yes("restart"); part.live = body.text("live");
+            part.category_tabs = body.yes("category_tabs");
             part.owns_pause_entry = body.yes("owns_pause_entry"); received_[id] = 0;
             if (const auto* aliases = body.get("pause_entries")) for (const auto& [key, alias] : aliases->items)
                 if (alias.type == json::Value::Type::string && !alias.string.empty()) part.pause_entries.push_back(alias.string);
@@ -285,12 +350,14 @@ public:
                 auto fine = row;
                 fine.id += "@fine"; fine.label += " (fine)";
                 fine.step = row.fine_step; fine.fine_step = 0;
-                fine.help += (fine.help.empty() ? "" : " ") + std::string("Fine adjustment: ") + ini::shortest(fine.step) +
-                    " per press. Changes the same setting as " + row.label + ".";
+                fine.help += (fine.help.empty() ? "" : "~n~") + std::string("Fine adjustment: ") + ini::shortest(fine.step) +
+                    " per press.~n~Changes the same setting as " + row.label + ".";
                 part.rows.push_back(std::move(row)); part.rows.push_back(std::move(fine));
             } else part.rows.push_back(std::move(row));
         }
-        if (index == total) { mods_[id] = std::move(part); pending_.erase(id); dirty_ = true; }
+        if (index == total) {
+            mods_[id] = std::move(part); pending_.erase(id); dirty_ = true;
+        }
         return true;
     }
 
@@ -339,16 +406,21 @@ public:
             const auto range = bounds.find(row.target);
             if (range == bounds.end() || (row.kind != VISE_SETTINGS_ROW_INT && row.kind != VISE_SETTINGS_ROW_FLOAT) ||
                 (row.min == range->second.first / row.display_factor && row.max == range->second.second / row.display_factor)) continue;
+            const auto kind = row.whole ? ini::Kind::integer : ini::Kind::number;
+            const auto previous = ini::default_coarse_step(kind, row.min, row.max, row.step);
+            const auto automatic = std::fabs(row.coarse_step - previous) <= 1e-6;
             row.min = range->second.first / row.display_factor; row.max = range->second.second / row.display_factor;
             row.preset = std::clamp(row.preset, row.min, row.max);
+            row.coarse_step = ini::default_coarse_step(kind, row.min, row.max, row.step, automatic ? 0 : row.coarse_step);
             changed = true;
             if (view_ != id || !page_) continue;
-            for (const auto& built : rows_) if (built.mod == id && built.setting == row.id) {
+            for (auto& built : rows_) if (built.mod == id && built.setting == row.id) {
                 if (!api_.settings_page_row_set_range) { ok = false; continue; }
                 const auto status = api_.settings_page_row_set_range(api_.ctx, built.row,
                     static_cast<int32_t>(row.min), static_cast<int32_t>(row.max), static_cast<int32_t>(step_for(built, row)),
                     static_cast<float>(row.min), static_cast<float>(row.max), static_cast<float>(step_for(built, row)));
                 if (status != VISE_OK) ok = false;
+                refresh_help(built, row, found->second);
             }
         }
         if (changed && view_ == id && page_) shape_ = describe({&found->second});
@@ -362,9 +434,10 @@ public:
             api_.settings_page_get_focused_row)
             (void)api_.settings_page_get_focused_row(api_.ctx, page_, &focused);
         if (modifier_row_ && (!fine || modifier_row_ != focused)) {
-            for (const auto& built : rows_) if (built.row == modifier_row_) if (const auto* row = lookup(built))
-                set_step(built, *row, row->step);
+            const auto previous = modifier_row_;
             modifier_row_ = 0;
+            for (const auto& built : rows_) if (built.row == previous) if (const auto* row = lookup(built))
+                set_step(built, *row, step_for(built, *row));
         }
         if (!fine || !focused || modifier_row_ == focused) return;
         for (const auto& built : rows_) if (built.row == focused) if (const auto* row = lookup(built)) {
@@ -374,8 +447,19 @@ public:
         }
     }
 
+    void enable_controller_coarse(bool enabled) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (controller_coarse_enabled_ == enabled) return;
+        controller_coarse_enabled_ = enabled;
+        if (!enabled) controller_.reset();
+        for (auto& built : rows_) if (const auto* row = lookup(built))
+            if (row->coarse_step > 0 && (row->kind == VISE_SETTINGS_ROW_INT || row->kind == VISE_SETTINGS_ROW_FLOAT))
+                if (const auto mod = mods_.find(built.mod); mod != mods_.end()) refresh_help(built, *row, mod->second);
+    }
+
     std::optional<Change> controller(float left, float right, uint64_t now) {
         std::lock_guard<std::mutex> lock(mutex_);
+        flush_help_locked(now);
         if (universal::controller::trigger(left) < universal::controller::release_threshold &&
             universal::controller::trigger(right) < universal::controller::release_threshold) { controller_.reset(); return {}; }
         if (!page_ || api_.size < offsetof(vise_gameui_api_v1, settings_page_get_focused_row) + sizeof(api_.settings_page_get_focused_row) ||
@@ -387,6 +471,7 @@ public:
         for (const auto& built : rows_) if (built.row == focused) {
             auto* row = lookup(built);
             if (!row || (row->kind != VISE_SETTINGS_ROW_INT && row->kind != VISE_SETTINGS_ROW_FLOAT)) return {};
+            last_slider_ = focused;
             double coarse = row->coarse_step;
             if (coarse <= 0) {
                 const auto mod = mods_.find(built.mod);
@@ -411,7 +496,7 @@ public:
         for (const auto& [id, mod] : mods_) if (!mod.rows.empty()) mods.push_back(&mod);
         if (mods.empty()) {
             if (page_) (void)api_.settings_page_destroy(api_.ctx, page_);
-            page_ = 0; rows_.clear(); shape_.clear(); view_.clear(); dirty_ = false;
+            page_ = 0; rows_.clear(); pending_help_.clear(); shape_.clear(); view_.clear(); dirty_ = false;
             return VISE_OK;
         }
         if (view_.empty() || mods_.find(view_) == mods_.end() || mods_.at(view_).rows.empty()) {
@@ -432,20 +517,31 @@ public:
 
     std::vector<Change> poll() {
         std::lock_guard<std::mutex> lock(mutex_);
+        flush_help_locked(GetTickCount64());
         std::vector<Change> changes;
         for (auto& built : rows_) {
             int32_t whole = 0, changed = 0;
             float real = 0;
             if (api_.settings_page_row_poll(api_.ctx, built.row, &whole, &real, &changed) != VISE_OK || !changed) continue;
-            const double value = built.kind == VISE_SETTINGS_ROW_FLOAT ? slider_float(real) : whole;
+            double value = built.kind == VISE_SETTINGS_ROW_FLOAT ? slider_float(real) : whole;
             if (value == built.value) continue;
-            built.value = value;
+            if (built.kind == VISE_SETTINGS_ROW_ACTION) {
+                if (value > built.value) {
+                    const auto count = std::min(value - built.value, 128.0);
+                    for (double i = 0; i < count; ++i) changes.push_back({built.mod, built.setting, "1"});
+                }
+                built.value = value;
+                continue;
+            }
             auto mod = mods_.find(built.mod);
-            if (mod == mods_.end()) continue;
+            if (mod == mods_.end()) { built.value = value; continue; }
             for (auto& row : mod->second.rows) {
                 if (row.id != built.setting) continue;
+                if (row.kind == VISE_SETTINGS_ROW_INT || row.kind == VISE_SETTINGS_ROW_FLOAT) last_slider_ = built.row;
+                built.value = value == row.value ? value : built.kind == VISE_SETTINGS_ROW_FLOAT ? slider_float(real) : whole;
                 update(built.mod, row.target, value);
                 changes.push_back(change_for(built.mod, row, value));
+                built.value = value;
             }
         }
         return changes;
@@ -487,15 +583,18 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (page_ && api_.settings_page_destroy) (void)api_.settings_page_destroy(api_.ctx, page_);
         page_ = 0; opened_ = 0; dirty_ = false; api_ = {}; shape_.clear();
-        rows_.clear(); mods_.clear(); pending_.clear(); received_.clear(); view_.clear(); modifier_row_ = 0; controller_.reset();
+        rows_.clear(); mods_.clear(); pending_.clear(); received_.clear(); view_.clear(); pending_help_.clear(); modifier_row_ = 0; last_slider_ = 0; controller_.reset();
+        controller_coarse_enabled_ = true;
     }
 
 private:
-    struct Built { std::string mod, setting; uint32_t row = 0, kind = 0; double value = 0; };
+    struct Built { std::string mod, setting; uint32_t row = 0, kind = 0; double value = 0; std::string help; };
+    struct PendingHelp { std::string text; uint64_t due = 0; };
 
     static Row parse(const json::Value& item) {
         Row row;
         const auto type = item.text("type");
+        row.dollars = item.text("format") == "dollars";
         row.label = item.text("label");
         row.help = item.text("help");
         row.category = item.text("category");
@@ -517,8 +616,14 @@ private:
             if (row.fine_step > 0) row.fine_step /= row.display_factor;
             if (row.coarse_step > 0) row.coarse_step /= row.display_factor;
             if (row.step < 0.001) row.step = 0.001;
-            row.label += " (x" + ini::shortest(row.display_factor) + ")";
-            row.help += (row.help.empty() ? "" : " ") + std::string("Shown in units of ") + ini::shortest(row.display_factor) + ".";
+            if (row.dollars && row.display_factor == 1000) row.label += " ($1K)";
+            else row.label += " (x" + ini::shortest(row.display_factor) + ")";
+            if (!row.dollars) row.help += (row.help.empty() ? "" : "~n~") + std::string("Shown in units of ") + ini::shortest(row.display_factor) + ".";
+        }
+        if (type == "action") {
+            if (row.label.empty() || item.text("id") != menu_action) return {};
+            row.id = row.target = item.text("id"); row.kind = VISE_SETTINGS_ROW_ACTION;
+            return row;
         }
         if (type == "integer") {
             row.kind = row.display_factor != 1 ? VISE_SETTINGS_ROW_FLOAT : VISE_SETTINGS_ROW_INT;
@@ -538,8 +643,9 @@ private:
         else if (type == "enum") row.kind = VISE_SETTINGS_ROW_LIST;
         else if (type != "boolean") return {};
         if (item.text("format") == "dollars") row.whole = true;
-        if ((type == "integer" || type == "number") && item.text("format") != "currency" && row.coarse_step <= 0)
-            row.coarse_step = ini::default_coarse_step(type == "integer" ? ini::Kind::integer : ini::Kind::number, row.min, row.max, row.step);
+        if ((type == "integer" || type == "number") && item.text("format") != "currency")
+            row.coarse_step = ini::default_coarse_step(type == "integer" ? ini::Kind::integer : ini::Kind::number,
+                row.min, row.max, row.step, row.coarse_step);
         if (type == "integer" && item.text("format") == "currency") {
             row.choice_values = currency_options(row.min, row.max, row.step, row.value, row.preset);
             if (row.choice_values.empty()) return {};
@@ -562,10 +668,10 @@ private:
         std::string out;
         const auto add = [&](const std::string& text) { out += text; out += '\x1f'; };
         for (const auto* mod : mods) {
-            add(mod->id); add(mod->name); add(mod->restart ? "r" : ""); add(mod->live);
+            add(mod->id); add(mod->name); add(mod->restart ? "r" : ""); add(mod->live); add(mod->category_tabs ? "tabs" : "");
             for (const auto& row : mod->rows) {
                 add(row.id); add(row.target); add(row.label); add(row.help); add(row.category); add(row.category_id); add(row.menu_row); add(std::to_string(row.kind));
-                for (const double value : {row.preset, row.min, row.max, row.step, row.coarse_step, row.display_factor}) add(ini::shortest(value));
+                for (const double value : {row.preset, row.min, row.max, row.step, row.fine_step, row.coarse_step, row.display_factor}) add(ini::shortest(value));
                 for (const auto& option : row.options) add(option);
             }
         }
@@ -609,30 +715,101 @@ private:
     }
 
     double step_for(const Built& built, const Row& row) const {
-        return modifier_row_ == built.row && row.fine_step > 0 ? row.fine_step : row.step;
+        if (modifier_row_ == built.row && row.fine_step > 0) return row.fine_step;
+        return row.step;
     }
 
     bool set_step(const Built& built, const Row& row, double step) {
+        if (!api_.settings_page_row_set_range) return false;
         return api_.settings_page_row_set_range(api_.ctx, built.row,
             static_cast<int32_t>(row.min), static_cast<int32_t>(row.max), static_cast<int32_t>(step),
             static_cast<float>(row.min), static_cast<float>(row.max), static_cast<float>(step)) == VISE_OK;
     }
 
     void show(Built& built, const Row& row) {
-        if (built.value == row.value) return;
+        if (row.kind == VISE_SETTINGS_ROW_ACTION) return;
+        if (built.value == row.value) {
+            if ((row.dollars || row.display_factor != 1) && (row.kind == VISE_SETTINGS_ROW_INT || row.kind == VISE_SETTINGS_ROW_FLOAT))
+                if (const auto mod = mods_.find(built.mod); mod != mods_.end()) refresh_help(built, row, mod->second);
+            return;
+        }
         built.value = row.value;
-        if (row.kind == VISE_SETTINGS_ROW_FLOAT) (void)api_.settings_page_row_set_float(api_.ctx, built.row, static_cast<float>(row.value));
+        if (built.kind == VISE_SETTINGS_ROW_FLOAT) (void)api_.settings_page_row_set_float(api_.ctx, built.row, static_cast<float>(row.value));
         else (void)api_.settings_page_row_set_int(api_.ctx, built.row, static_cast<int32_t>(row.value));
+        if ((row.dollars || row.display_factor != 1) && (row.kind == VISE_SETTINGS_ROW_INT || row.kind == VISE_SETTINGS_ROW_FLOAT))
+            if (const auto mod = mods_.find(built.mod); mod != mods_.end()) refresh_help(built, row, mod->second);
+    }
+
+    std::string row_help(const Row& row, const Mod& mod) const {
+        const auto description = format_help(row.help);
+        if (row.kind == VISE_SETTINGS_ROW_ACTION) return bounded_help(description, max_help_bytes);
+        std::string details;
+        const auto detail = [&](const std::string& text) {
+            if (!details.empty()) details += "~n~";
+            details += text;
+        };
+        if (row.dollars) {
+            const auto amount = dollar_amount(row.value * row.display_factor);
+            detail("Current: " + amount + ".");
+            if (row.display_factor == 1000) detail("Slider units: $1,000.");
+        } else if (row.display_factor != 1 && (row.kind == VISE_SETTINGS_ROW_INT || row.kind == VISE_SETTINGS_ROW_FLOAT)) {
+            detail("Current: " + ini::shortest(row.value * row.display_factor) + ".");
+        }
+        const auto note = mod.restart ? "Restart the game to apply." : mod.live == "watch" ? "Applies live when the mod rereads its config."
+            : mod.live == "menu" ? "Applies live through VISE Menu." : mod.live == "reload" ? "Reload the mod (Insert) or restart to apply."
+            : mod.live == "unknown" ? "Saved; whether this mod applies it live is unverified." : "";
+        if (*note) detail(note);
+        if (controller_coarse_enabled_ && row.coarse_step > 0 &&
+            (row.kind == VISE_SETTINGS_ROW_INT || row.kind == VISE_SETTINGS_ROW_FLOAT)) {
+            const auto amount = ini::shortest(row.coarse_step);
+            const auto prompt = std::string("~INPUT_FRONTEND_LT~ -") + amount + " | ~INPUT_FRONTEND_RT~ +" + amount + ".";
+            if (!details.empty()) details += "~n~~n~";
+            details += prompt;
+        }
+        if (description.empty()) return bounded_help(details, max_help_bytes);
+        if (details.empty()) return bounded_help(description, max_help_bytes);
+        const bool control_first = details.rfind("~INPUT_FRONTEND_", 0) == 0;
+        const std::string separator = description.ends_with("~n~~n~") ? "" :
+            description.ends_with("~n~") ? (control_first ? "~n~" : "") : control_first ? "~n~~n~" : "~n~";
+        const auto budget = max_help_bytes - std::min(max_help_bytes, details.size() + separator.size());
+        const auto shortened = bounded_help(description, budget);
+        return shortened + (shortened.empty() ? "" : separator) + details;
+    }
+
+    void refresh_help(Built& built, const Row& row, const Mod& mod) {
+        if (api_.size < offsetof(vise_gameui_api_v1, settings_page_row_set_help) + sizeof(api_.settings_page_row_set_help) ||
+            !api_.settings_page_row_set_help) return;
+        const auto help = row_help(row, mod);
+        if (built.help == help) return;
+        built.help = help;
+        uint32_t focused = 0;
+        if (api_.size >= offsetof(vise_gameui_api_v1, settings_page_get_focused_row) + sizeof(api_.settings_page_get_focused_row) &&
+            api_.settings_page_get_focused_row)
+            (void)api_.settings_page_get_focused_row(api_.ctx, page_, &focused);
+        if (!focused) focused = last_slider_;
+        if (focused == built.row && !help.empty()) {
+            // VISE reuses a text hash. Clear it for a UI frame so a focused row re-reads the changed text.
+            auto& pending = pending_help_[built.row];
+            if (pending.text.empty()) (void)api_.settings_page_row_set_help(api_.ctx, built.row, "");
+            pending = {help, GetTickCount64() + 60};
+            return;
+        }
+        pending_help_.erase(built.row);
+        (void)api_.settings_page_row_set_help(api_.ctx, built.row, help.c_str());
+    }
+
+    void flush_help_locked(uint64_t now) {
+        for (auto it = pending_help_.begin(); it != pending_help_.end();) {
+            if (now < it->second.due) { ++it; continue; }
+            (void)api_.settings_page_row_set_help(api_.ctx, it->first, it->second.text.c_str());
+            it = pending_help_.erase(it);
+        }
     }
 
     vise_status_t add_row(uint32_t section, const Row& row, const Mod& mod, uint32_t& id) {
         std::vector<const char*> options;
         for (const auto& option : row.options) options.push_back(option.c_str());
-        auto help = row.help;
-        const auto note = mod.restart ? "Restart the game to apply." : mod.live == "watch" ? "Applies live when the mod rereads its config."
-            : mod.live == "menu" ? "Applies live through VISE Menu." : mod.live == "reload" ? "Reload the mod (Insert) or restart to apply."
-            : mod.live == "unknown" ? "Saved; whether this mod applies it live is unverified." : "";
-        if (*note) help += (help.empty() ? "" : " ") + std::string(note);
+        const auto help = row_help(row, mod);
         vise_gameui_settings_row_desc_v1 desc{};
         desc.size = sizeof(desc);
         desc.kind = row.kind;
@@ -651,7 +828,9 @@ private:
         if (page_) (void)api_.settings_page_destroy(api_.ctx, page_);
         page_ = 0;
         rows_.clear();
+        pending_help_.clear();
         modifier_row_ = 0;
+        last_slider_ = 0;
         controller_.reset();
         uint32_t page = 0;
         const auto page_title = mods.front()->name;
@@ -679,7 +858,7 @@ private:
                         if (api_.settings_page_section_add(api_.ctx, tab_id, heading.c_str(), &section) != VISE_OK) { section = 0; continue; }
                     }
                     uint32_t id = 0;
-                    if (add_row(section, row, mod, id) == VISE_OK) rows_.push_back({mod.id, row.id, id, row.kind, row.value});
+                    if (add_row(section, row, mod, id) == VISE_OK) rows_.push_back({mod.id, row.id, id, row.kind, row.value, row_help(row, mod)});
                 }
             }
         }
@@ -697,9 +876,12 @@ private:
     std::map<std::string, Mod> mods_, pending_;
     std::map<std::string, size_t> received_;
     std::vector<Built> rows_;
+    std::map<uint32_t, PendingHelp> pending_help_;
     std::string shape_;
     uint32_t page_ = 0;
     uint32_t modifier_row_ = 0;
+    bool controller_coarse_enabled_ = true;
+    uint32_t last_slider_ = 0;
     universal::controller::Repeater controller_;
     ULONGLONG opened_ = 0;
     bool dirty_ = false;

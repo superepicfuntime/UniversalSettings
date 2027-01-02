@@ -1,4 +1,6 @@
 --!strict
+-- SPDX-License-Identifier: GPL-3.0-only
+-- Copyright (c) 2026 SuperEpicFuntime contributors
 
 local Registry = require("universal_settings_registry")
 local Batches = require("universal_settings_batches")
@@ -36,7 +38,7 @@ local NATIVE_ASK = "vise-mod-settings:ask"
 local NATIVE_OFFER = "vise-mod-settings:offer"
 local BUILTIN_ID = "universal_settings"
 local DISCOVERY_ID = "discover_vise_menu"
--- Preserve the existing opt-in value when the controller action changes.
+local DISCOVERY_MODE_ID = "discovery_mode"
 local CONTROLLER_ID = "controller_fine"
 
 local registry = Registry.new({
@@ -89,6 +91,9 @@ end)
 
 local builtinOk, builtinError = registry:register({ id = BUILTIN_ID, name = "Universal Settings" }, {
     { id = DISCOVERY_ID, label = "Discover VISE Menu switches", type = "boolean", default = true },
+    { id = DISCOVERY_MODE_ID, label = "Automatic config discovery", type = "enum", default = "default",
+        options = { "safe", "default", "aggressive" },
+        description = "Safe: boolean words only. Default: documented numeric switches too. Aggressive: infer boolean keys and documented numeric ranges." },
     { id = CONTROLLER_ID, label = "Controller L2/R2 coarse adjustment", type = "boolean", default = true,
         description = "L2 decreases and R2 increases a focused slider by its coarse step. Hold to repeat." },
 })
@@ -131,7 +136,7 @@ local function sendPage(modId: string)
     for index, rows in parts do
         vise.events.emit(EVENT_PAGE, { protocol = PROTOCOL, id = modId, name = mod.definition.name,
             restart = registry:restartOnly(modId), live = mod.definition.live, pause_entries = mod.definition.pause_entries,
-            owns_pause_entry = mod.definition.owns_pause_entry,
+            owns_pause_entry = mod.definition.owns_pause_entry, category_tabs = mod.definition.category_tabs,
             index = index, total = #parts, rows = rows })
     end
 end
@@ -292,7 +297,7 @@ vise.events.on(EVENT_REGISTER, function(payload)
             emitChange(modId, setting.id, registry:get(modId, setting.id), "registration")
         end
     else
-        vise.log("universal_settings: registration rejected: " .. tostring(err))
+        vise.log("universal_settings: registration rejected for " .. tostring(modId) .. ": " .. tostring(err))
     end
     emitResult("register", modId, nil, ok, err)
 end)
@@ -318,6 +323,11 @@ vise.events.on(EVENT_CONFIG, function(payload)
         local previous = registry:get(BUILTIN_ID, CONTROLLER_ID)
         local ok = registry:sync(BUILTIN_ID, CONTROLLER_ID, payload.controller_fine)
         if ok and previous ~= payload.controller_fine then changed = true end
+    end
+    if typeof(payload.discovery_mode) == "string" then
+        local previous = registry:get(BUILTIN_ID, DISCOVERY_MODE_ID)
+        local ok = registry:sync(BUILTIN_ID, DISCOVERY_MODE_ID, payload.discovery_mode)
+        if ok and previous ~= payload.discovery_mode then changed = true end
     end
     if changed then offer(BUILTIN_ID) end
 end)
@@ -362,6 +372,13 @@ end)
 
 vise.events.on(EVENT_PAGE_SET, function(payload)
     if typeof(payload) == "table" and payload.protocol == PROTOCOL then
+        if payload.setting_id == "@menu_event" then
+            local mod = if typeof(payload.mod_id) == "string" then registry:mod(payload.mod_id) else nil
+            if mod ~= nil and mod.definition.menu_event ~= nil then
+                vise.events.emit(mod.definition.menu_event, { protocol = PROTOCOL, mod_id = payload.mod_id })
+            end
+            return
+        end
         local ok, err, saved = registry:set(payload.mod_id, payload.setting_id, payload.value)
         if not ok then
             vise.log(string.format("universal_settings: rejected %s.%s: %s", tostring(payload.mod_id), tostring(payload.setting_id), err or "unknown error"))

@@ -43,6 +43,7 @@ export type ModDefinition = {
     live: string?,
     reload_event: string?,
     reload_scripts: boolean?,
+    category_tabs: boolean?,
 }
 export type RegisteredMod = {
     definition: ModDefinition,
@@ -111,10 +112,23 @@ local function defaultStep(kind: string, min: number?, max: number?, preset: any
     return (if scaled <= 1.5 then 1 elseif scaled <= 3.5 then 2 elseif scaled <= 7.5 then 5 else 10) * power
 end
 
-local function defaultCoarseStep(kind: string, min: number?, max: number?, step: number): number
+local function defaultCoarseStep(kind: string, min: number?, max: number?, step: number, requested: number?): number
     if min == nil or max == nil or max <= min or step <= 0 then return step end
-    local coarse = math.min(max - min, step * 10)
-    return if kind == "integer" then math.max(1, math.floor(coarse)) else coarse
+    local span, minimum = max - min, (max - min) * 0.05
+    if requested ~= nil and requested >= minimum and requested >= step then return requested end
+    local target = if requested ~= nil and requested > 0 then math.max(requested, minimum)
+        else math.max(minimum, math.min(step * 10, span * 0.2))
+    local unit = if kind == "integer" then math.max(1, math.ceil(step)) else step
+    local coarse = math.max(step, math.round(target / unit) * unit)
+    if coarse < minimum - 0.000000001 then coarse = math.ceil(minimum / unit - 0.000000001) * unit end
+    if kind == "integer" and step == 1 and (requested == nil or requested <= 0) and target > 10 then
+        local power = 10 ^ math.floor(math.log(target) / math.log(10))
+        coarse = math.max(coarse, math.ceil(target / power - 0.000000001) * power)
+    end
+    if (requested == nil or requested <= 0) and coarse == step and span >= step * 4 then
+        coarse = math.min(span, step * 2)
+    end
+    return math.min(math.max(step, span), coarse)
 end
 
 local function arraySize(value: any): number?
@@ -424,6 +438,9 @@ function Registry.register(self: RegistryInstance, rawMod: any, rawSettings: any
     if rawMod.reload_scripts ~= nil and typeof(rawMod.reload_scripts) ~= "boolean" then
         return false, "mod reload_scripts must be a boolean"
     end
+    if rawMod.category_tabs ~= nil and typeof(rawMod.category_tabs) ~= "boolean" then
+        return false, "mod category_tabs must be a boolean"
+    end
     if rawMod.menu_pages ~= nil then
         if arraySize(rawMod.menu_pages) == nil then
             return false, "mod menu_pages must be an array"
@@ -645,16 +662,22 @@ function Registry.pageRows(self: RegistryInstance, modId: string): { any }
         if supported and setting.read_only ~= true and (setting.visible_if == nil or self:visible(modId, setting.id)) then
             local help = setting.description or ""
             if setting.restart == true and not everyRestart then
-                help ..= (if help == "" then "" else " ") .. "Restart the game to apply."
+                help ..= (if help == "" then "" else "~n~") .. "Restart the game to apply."
             end
             table.insert(rows, { id = setting.id, label = setting.label, type = setting.type, value = value, default = default,
                 min = setting.min, max = setting.max, step = step, fine_step = setting.fine_step,
-                coarse_step = if setting.coarse_step ~= nil then setting.coarse_step elseif setting.course_step ~= nil then setting.course_step
-                    elseif step ~= nil and setting.format ~= "currency" then defaultCoarseStep(setting.type, setting.min, setting.max, step) else nil,
+                coarse_step = if step ~= nil and setting.format ~= "currency" then
+                    defaultCoarseStep(setting.type, setting.min, setting.max, step, setting.coarse_step or setting.course_step) else nil,
                 options = setting.options, help = help, format = setting.format, display_factor = setting.display_factor,
                 category = setting.category or "Settings", category_id = setting.category_id or setting.category,
                 menu_row = setting.menu_row })
         end
+    end
+    if mod.definition.menu_event ~= nil then
+        local last = rows[#rows]
+        table.insert(rows, { id = "@menu_event", label = "Open Mod Menu", type = "action",
+            help = "Opens this mod's own menu.", category = if last ~= nil then last.category else "Settings",
+            category_id = if last ~= nil then last.category_id else nil })
     end
     return rows
 end

@@ -1,9 +1,9 @@
 # Universal Settings protocol
 
-Protocol version `1` uses VISE's cross-language event bus. Event payloads are
-JSON-compatible so both Luau scripts and C++ plugins can participate.
-See [DEVELOPMENT.md](../DEVELOPMENT.md) for setup and validation.
-For an overview and related documentation, see the [README](../README.md#documentation).
+Protocol version `1` uses VISE's cross-language event bus. Payloads are
+JSON-compatible, so both Luau scripts and C++ plugins can participate.
+See [Development](../DEVELOPMENT.md) for setup and validation or the
+[README](../README.md#documentation) for the documentation index.
 
 ## Other settings hubs
 
@@ -33,9 +33,11 @@ There is no combined backup page:
 | `integer`, `number` with `min` and `max` | Slider; `step` sets how far it moves. `fine_step` optionally adds a paired native row with a smaller step. |
 | `enum` with up to 128 options | Choice |
 | `string`, or a number without a range | Not shown |
+| `mod.menu_event` | **Open Mod Menu** action row; it opens nothing itself, but emits the mod's event |
 
-Read-only settings are not shown either. All of them stay available through this
-protocol. On an older VISE, switches alone are offered to `vise-mod-settings.asi`.
+Read-only settings are not shown either. They remain readable through protocol
+snapshots but cannot be changed through `set` or `import`, and are skipped by
+reset. On older VISE, switches alone are offered to `vise-mod-settings.asi`.
 
 ## Lifecycle
 
@@ -98,11 +100,13 @@ vise.events.emit("universal_settings:register", {
 ```
 
 IDs must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. Labels and descriptions
-must be non-empty strings when present. A registration replaces the previous
-definition for the same mod ID while preserving values that remain valid.
+must be non-empty strings of at most 256 bytes when present. In native help,
+use `~n~` for explicit line breaks; literal newlines are converted to spaces.
+A registration replaces the previous definition for the same mod ID while preserving values that remain valid.
 Each registration supports up to 16,383 settings. The native switch provider
-supports 16,383 switch slots globally; larger registrations should be spread
-across ticks when batching to avoid VISE's queued-event limit.
+supports 16,383 switch slots globally; native Settings Pages separately limit
+rows to 512 globally. Spread large registrations across ticks to avoid VISE's
+queued-event limit.
 
 Large registrations can be split into `batch = { index = 1, total = 3 }`
 through `batch = { index = 3, total = 3 }`. Each event repeats the same mod
@@ -111,10 +115,12 @@ registration only after all chunks arrive. Chunks are limited to 1,024 per mod;
 use small chunks (for example 16 settings) to stay under VISE's event-node
 limit, and spread very large registrations across ticks.
 
-`mod.menu_event` optionally names an event that opens the mod's own menu. It is
-validated and stored, but nothing emits it at present. Event names allow letters, digits, `:`, `.`,
-`_`, and `-`, and may
-not start with `universal_settings` or `vise.ui_kit.`.
+`mod.menu_event` optionally names an event that opens the mod's own menu.
+VISE 1.2 shows **Open Mod Menu**, even when there are no settings. Selecting
+it emits `{ protocol = 1, mod_id = "<id>" }` on the named event. It does not
+alter a setting or emit a settings-change event. The older switch-only provider
+does not show actions. Event names allow letters, digits, `:`, `.`, `_`, and
+`-`, and may not start with `universal_settings` or `vise.ui_kit.`.
 
 `mod.sync = true` is for a mod whose own file holds the values: each setting's
 `value` replaces what Universal Settings stored earlier. `mod.menu_pages` lists
@@ -128,6 +134,8 @@ entry from the root into VISE Plugins.
 `mod.owns_pause_entry = true` is for a mod known to own a native pause entry
 even when it inserts that row directly rather than registering through VISE.
 Universal Settings then omits its own entry while the mod is installed.
+`mod.category_tabs = true` puts explicit categories on separate native tabs
+when they fit within VISE's eight-tab limit; otherwise normal packing applies.
 
 `mod.reload_event` optionally names an event for the mod to reread its own
 configuration. Cooperating mods can also subscribe to `universal_settings:reload`;
@@ -142,10 +150,10 @@ Supported setting fields:
 | Field | Applies to | Meaning |
 |---|---|---|
 | `id`, `label`, `type`, `default` | all | Required definition fields |
-| `description` | all | Optional UI help text |
+| `description` | all | Optional UI help text; `~n~` adds a native line break |
 | `min`, `max`, `step` | integer, number | Numeric constraints |
 | `fine_step` | integer, number | Optional positive step smaller than the coarse step; integer values must use a whole fine step. Both native rows edit the same setting. With `step`, values must align to `fine_step` instead of the coarse step. |
-| `coarse_step` / `course_step` | integer, number | Optional controller step at least as large as the regular step. Defaults to ten regular steps capped at the range; L2/R2 apply it to the focused slider. |
+| `coarse_step` / `course_step` | integer, number | Optional controller step at least as large as the regular step. Automatic values balance ten regular steps against 20% of the range, with a minimum of 5%; explicit values below 5% are raised. L2/R2 apply it to the focused slider. |
 | `format` | integer, number | Optional `dollars` denotes a dollar slider; `currency` is an integer-only choice format for readable dollar amounts |
 | `display_factor` | integer, number | Optional positive scale for native display; values sent through the protocol remain unscaled |
 | `ui_step` | integer, number | Optional UI step that does not impose alignment on protocol values; `step` still enforces alignment when present |
@@ -153,11 +161,12 @@ Supported setting fields:
 | `options` | enum | Non-empty array of unique string values |
 | `category` | all | Optional section name; uncategorized settings share `"Settings"` |
 | `category_id` | all | Optional stable identity for repeated section names; `category` is still the displayed heading |
+| `category_tabs` | mod | Optional boolean; puts explicit categories on separate native tabs when they fit within VISE's eight-tab limit. |
 | `visible_if` | all | Optional same-mod dependency; see below |
 | `menu_row` | boolean | Optional VISE Menu row name for direct switch routing; separate from the setting ID |
 | `restart` | all | Optional boolean; `true` visibly marks a setting as requiring a game restart |
 | `value` | all | Current value; used only with `mod.sync` |
-| `read_only` | all | Optional boolean; not shown in native Settings |
+| `read_only` | all | Optional boolean; not shown in native Settings and cannot be changed through `set` or `import`; reset skips it. |
 
 Universal Settings replies on `universal_settings:result`:
 
@@ -299,10 +308,11 @@ vise.events.emit("universal_settings:import", {
 })
 ```
 
-All referenced mods and settings must exist and be registered. Missing settings
-in a referenced mod retain their existing values; missing mods are unchanged.
-The import is atomic: any invalid value, unknown mod or setting, or persistence
-failure rejects the whole request. Changed values produce
+All referenced mods and settings must exist and be registered; an unknown
+mod or setting rejects the entire request. Settings absent from a referenced
+mod retain their values; mods absent from the snapshot are unchanged.
+The import is atomic: invalid values, read-only settings, or persistence
+failure reject the whole request. Changed values produce
 `universal_settings:changed` events with `source = "import"`.
 `universal_settings:result` reports `operation = "import"`.
 
